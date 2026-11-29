@@ -598,6 +598,7 @@ async function runTests() {
         brokerServer: 'XMGlobal-MT5 2',
         accountNumber: '77008888',
         accountType: 'demo',
+        balance: 10000,
         lotSettings: { copyMode: 'equity_ratio', maxLotCap: 5 },
       }),
     });

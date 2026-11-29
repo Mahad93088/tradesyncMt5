@@ -430,9 +430,9 @@ export const ConnectionsView: React.FC = () => {
                     {/* Account Number */}
                     <td className="px-4 py-3.5 font-mono">
                       <div className="font-semibold text-slate-200">#{acc.accountNumber}</div>
-                      <span className="text-[10px] text-slate-500">
-                        {acc.accountType === 'live'
-                          ? 'Live (Blocked)'
+                      <span className={`text-[10px] ${acc.accountType !== 'demo' ? 'text-rose-400 font-semibold' : 'text-slate-500'}`}>
+                        {acc.accountType !== 'demo'
+                          ? 'Blocked — Demo Account Required'
                           : isCloudMode
                           ? 'Cloud Demo MT5'
                           : 'Demo Testnet'}

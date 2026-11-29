@@ -232,7 +232,7 @@ CREATE TABLE IF NOT EXISTS public.mt5_accounts (
     broker_server TEXT NOT NULL,
     broker_name TEXT NOT NULL,
     account_role TEXT NOT NULL DEFAULT 'child' CHECK (account_role IN ('parent', 'child')),
-    account_type TEXT NOT NULL CHECK (account_type IN ('demo', 'live')),
+    account_type TEXT NOT NULL DEFAULT 'demo' CHECK (account_type = 'demo'),
     balance NUMERIC(15, 2) NOT NULL DEFAULT 0.00,
     equity NUMERIC(15, 2) NOT NULL DEFAULT 0.00,
     margin NUMERIC(15, 2) NOT NULL DEFAULT 0.00,
@@ -845,8 +845,8 @@ GRANT SELECT ON public.profiles TO anon;`;
                 <div className="grid grid-cols-2 gap-3 text-xs">
                   <div>
                     <span className="text-slate-500 block">Supabase Project:</span>
-                    <span className="text-slate-200 font-mono text-[11px] truncate block" title={verifyResult?.projectUrl || 'wwujgvgyrcjxaobgfvwb'}>
-                      {verifyResult?.projectUrl ? verifyResult.projectUrl.replace('https://', '') : 'wwujgvgyrcjxaobgfvwb.supabase.co'}
+                    <span className="text-slate-200 font-mono text-[11px] truncate block" title={verifyResult?.projectUrl || 'Not configured'}>
+                      {verifyResult?.projectUrl ? verifyResult.projectUrl.replace('https://', '') : 'your-project.supabase.co'}
                     </span>
                   </div>
                   <div>

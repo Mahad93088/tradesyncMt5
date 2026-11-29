@@ -1,6 +1,7 @@
 import { supabase, isSupabaseConfigured, DbTrade } from '../lib/supabase';
 import { ensureValidSession } from '../lib/sessionManager';
-import { MT5Account, User, ParentChildLink, Trade } from '../types';
+import { MT5Account, MT5AccountType, User, ParentChildLink, Trade } from '../types';
+import { normalizeStoredAccountType, parseStrictNonNegativeBalance } from '../lib/accountValidation';
 
 export const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -90,7 +91,7 @@ export interface ParentAccountItem {
   brokerName: string;
   brokerServer: string;
   accountRole: 'parent';
-  accountType: 'demo' | 'live';
+  accountType: MT5AccountType;
   balance: number;
   equity: number;
   margin: number;
@@ -125,7 +126,7 @@ export interface ChildAccountItem {
   brokerName: string;
   brokerServer: string;
   accountRole: 'child';
-  accountType: 'demo' | 'live';
+  accountType: MT5AccountType;
   balance: number;
   equity: number;
   margin: number;
@@ -500,6 +501,7 @@ export const mt5AdminService = {
             };
           });
 
+          const normalizedType = normalizeStoredAccountType(acc.account_type);
           return {
             id: acc.id,
             userId: acc.user_id,
@@ -507,11 +509,11 @@ export const mt5AdminService = {
             brokerName: acc.broker_name,
             brokerServer: acc.broker_server,
             accountRole: 'parent',
-            accountType: acc.account_type,
-            balance: Number(acc.balance || 0),
-            equity: Number(acc.equity || 0),
-            margin: Number(acc.margin || 0),
-            freeMargin: Number(acc.free_margin || 0),
+            accountType: normalizedType,
+            balance: Number(acc.balance) || 0,
+            equity: Number(acc.equity) || 0,
+            margin: Number(acc.margin) || 0,
+            freeMargin: Number(acc.free_margin) || 0,
             currency: acc.currency || 'USD',
             leverage: acc.leverage || 100,
             connectionStatus: acc.connection_status,
@@ -527,8 +529,8 @@ export const mt5AdminService = {
             isMentorVerified,
             assignedChildCount: assignedChildren.length,
             assignedChildren,
-            isLiveBroker: acc.account_type === 'live',
-            isSimulatedDemo: acc.account_type !== 'live',
+            isLiveBroker: normalizedType === 'live',
+            isSimulatedDemo: normalizedType === 'demo',
             dataSource: 'supabase',
           };
         });
@@ -623,6 +625,7 @@ export const mt5AdminService = {
         };
       });
 
+      const normalizedType = normalizeStoredAccountType(acc.accountType);
       return {
         id: safeAccId,
         userId: safeUserId,
@@ -630,7 +633,7 @@ export const mt5AdminService = {
         brokerName: acc.broker,
         brokerServer: acc.server,
         accountRole: 'parent',
-        accountType: acc.accountType || 'demo',
+        accountType: normalizedType,
         balance: acc.balance,
         equity: acc.equity,
         margin: acc.margin,
@@ -650,8 +653,8 @@ export const mt5AdminService = {
         isMentorVerified: Boolean(user && user.role === 'mentor' && user.status === 'active'),
         assignedChildCount: assignedChildren.length,
         assignedChildren,
-        isLiveBroker: acc.accountType === 'live',
-        isSimulatedDemo: true,
+        isLiveBroker: normalizedType === 'live',
+        isSimulatedDemo: normalizedType === 'demo',
         dataSource: 'demo_harness',
       };
     });
@@ -723,6 +726,7 @@ export const mt5AdminService = {
           );
           const mentorProf = assignment ? profileMap.get(assignment.mentor_id) : undefined;
 
+          const normalizedType = normalizeStoredAccountType(acc.account_type);
           return {
             id: acc.id,
             userId: acc.user_id,
@@ -730,11 +734,11 @@ export const mt5AdminService = {
             brokerName: acc.broker_name,
             brokerServer: acc.broker_server,
             accountRole: 'child',
-            accountType: acc.account_type,
-            balance: Number(acc.balance || 0),
-            equity: Number(acc.equity || 0),
-            margin: Number(acc.margin || 0),
-            freeMargin: Number(acc.free_margin || 0),
+            accountType: normalizedType,
+            balance: Number(acc.balance) || 0,
+            equity: Number(acc.equity) || 0,
+            margin: Number(acc.margin) || 0,
+            freeMargin: Number(acc.free_margin) || 0,
             currency: acc.currency || 'USD',
             leverage: acc.leverage || 100,
             connectionStatus: acc.connection_status,
@@ -771,8 +775,8 @@ export const mt5AdminService = {
               assignment?.slippage_max_pips !== undefined ? Number(assignment.slippage_max_pips) : 30,
             symbolPrefix: assignment?.symbol_prefix || '',
             symbolSuffix: assignment?.symbol_suffix || '',
-            isLiveBroker: acc.account_type === 'live',
-            isSimulatedDemo: acc.account_type !== 'live',
+            isLiveBroker: normalizedType === 'live',
+            isSimulatedDemo: normalizedType === 'demo',
             dataSource: 'supabase',
           };
         });
@@ -850,6 +854,7 @@ export const mt5AdminService = {
 
       const isAssigned = Boolean(link && link.status !== 'unlinked');
 
+      const normalizedType = normalizeStoredAccountType(acc.accountType);
       return {
         id: safeAccId,
         userId: safeUserId,
@@ -857,7 +862,7 @@ export const mt5AdminService = {
         brokerName: acc.broker,
         brokerServer: acc.server,
         accountRole: 'child',
-        accountType: acc.accountType || 'demo',
+        accountType: normalizedType,
         balance: acc.balance,
         equity: acc.equity,
         margin: acc.margin,
@@ -895,8 +900,8 @@ export const mt5AdminService = {
         slippageMaxPips: link?.lotSettings?.slippageMaxPips ?? 30,
         symbolPrefix: link?.lotSettings?.symbolPrefix || '',
         symbolSuffix: link?.lotSettings?.symbolSuffix || '',
-        isLiveBroker: acc.accountType === 'live',
-        isSimulatedDemo: true,
+        isLiveBroker: normalizedType === 'live',
+        isSimulatedDemo: normalizedType === 'demo',
         dataSource: 'demo_harness',
       };
     });
@@ -971,6 +976,15 @@ export const mt5AdminService = {
     }
 
     try {
+      const balValidation = parseStrictNonNegativeBalance(params.balance, 'Balance');
+      if (!balValidation.valid || balValidation.value === undefined) {
+        return {
+          success: false,
+          error: balValidation.error || 'Balance is required and must be a non-negative number (0 or greater).',
+        };
+      }
+      const parsedBalance = balValidation.value;
+
       const generatedAccNumber =
         params.accountNumber?.trim() ||
         `DEMO-${params.accountRole === 'parent' ? '700' : '900'}${Math.floor(100 + Math.random() * 900)}`;
@@ -988,10 +1002,10 @@ export const mt5AdminService = {
         broker: params.brokerName?.trim() || 'TradeSync Sandbox Demo Broker',
         server: params.brokerServer?.trim() || 'TradeSync-DemoBridge-01',
         accountType: 'demo',
-        balance: Number(params.balance) || (params.accountRole === 'parent' ? 100000 : 10000),
-        equity: Number(params.balance) || (params.accountRole === 'parent' ? 100000 : 10000),
+        balance: parsedBalance,
+        equity: parsedBalance,
         margin: 0,
-        freeMargin: Number(params.balance) || (params.accountRole === 'parent' ? 100000 : 10000),
+        freeMargin: parsedBalance,
         currency: params.currency || 'USD',
         leverage: params.leverage || 100,
         connectionStatus: 'disconnected',
@@ -1043,7 +1057,7 @@ export const mt5AdminService = {
     tradingSymbol?: string;
     brokerServer: string;
     accountNumber: string;
-    accountType?: 'demo' | 'live';
+    accountType?: MT5AccountType;
     balance?: number;
     equity?: number;
     currency?: string;
@@ -1092,12 +1106,34 @@ export const mt5AdminService = {
         };
       }
 
+      const balValidation = parseStrictNonNegativeBalance(params.balance, 'Balance');
+      if (!balValidation.valid || balValidation.value === undefined) {
+        return {
+          success: false,
+          code: 'INVALID_BALANCE',
+          error: balValidation.error || 'Balance is required and must be a non-negative number (0 or greater).',
+        };
+      }
+      const parsedBalance = balValidation.value;
+
+      let parsedEquity = parsedBalance;
+      if (params.equity !== undefined) {
+        const eqValidation = parseStrictNonNegativeBalance(params.equity, 'Equity');
+        if (!eqValidation.valid || eqValidation.value === undefined) {
+          return {
+            success: false,
+            code: 'INVALID_BALANCE',
+            error: eqValidation.error || 'Equity must be a non-negative number (0 or greater).',
+          };
+        }
+        parsedEquity = eqValidation.value;
+      }
+
       // Explicit Local Demo Mode sandbox registration (no Supabase session required)
       if (params.isCloudMode === false) {
         const cleanAccNumber = params.accountNumber.trim();
         const cleanServer = params.brokerServer.trim();
         const cleanBroker = (params.brokerName || 'XM').trim();
-        const parsedBalance = Number(params.balance) || 10000;
         const safeUserId = params.userId || toValidUUID(`user_${params.accountRole}_${Date.now()}`);
         const newAccount: MT5Account = {
           id: toValidUUID(`acc_${params.accountRole}_${Date.now()}`),
@@ -1111,7 +1147,7 @@ export const mt5AdminService = {
           server: cleanServer,
           accountType: 'demo',
           balance: parsedBalance,
-          equity: Number(params.equity || parsedBalance) || parsedBalance,
+          equity: parsedEquity,
           margin: 0,
           freeMargin: parsedBalance,
           currency: params.currency || 'USD',
@@ -1183,8 +1219,8 @@ export const mt5AdminService = {
           brokerServer: params.brokerServer.trim(),
           accountNumber: params.accountNumber.trim(),
           accountType: 'demo',
-          balance: Number(params.balance) || 10000,
-          equity: Number(params.equity || params.balance) || 10000,
+          balance: parsedBalance,
+          equity: parsedEquity,
           currency: params.currency || 'USD',
           leverage: Number(params.leverage) || 100,
           userId: params.userId,

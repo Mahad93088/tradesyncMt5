@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { StatusBadge } from '../common/StatusBadge';
 import { ParentAccountItem, ChildAccountItem, AccountTradeItem, mt5AdminService } from '../../services/mt5AdminService';
+import { BLOCKED_LIVE_ACCOUNT_LABEL, isSupportedDemoAccountType } from '../../lib/accountValidation';
 import { useAuth } from '../../contexts/AuthContext';
 import { useApp } from '../../context/AppContext';
 
@@ -110,11 +111,13 @@ export const AccountDetailsModal: React.FC<AccountDetailsModalProps> = ({
                   {type === 'parent' ? 'Parent / Mentor' : 'Child / Follower'}
                 </span>
                 <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
-                  account.accountType === 'live'
-                    ? 'bg-emerald-950/80 border-emerald-700 text-emerald-300'
+                  !isSupportedDemoAccountType(account.accountType)
+                    ? 'bg-rose-950/80 border-rose-700 text-rose-300 font-bold'
                     : 'bg-amber-950/80 border-amber-800 text-amber-300'
                 }`}>
-                  {account.accountType === 'live' ? 'Live Broker Account' : 'Demo / Sandbox'}
+                  {!isSupportedDemoAccountType(account.accountType)
+                    ? BLOCKED_LIVE_ACCOUNT_LABEL
+                    : 'Demo Account'}
                 </span>
               </div>
               <p className="text-xs text-slate-400 font-mono mt-0.5">
@@ -145,10 +148,10 @@ export const AccountDetailsModal: React.FC<AccountDetailsModalProps> = ({
                   {account.dataSource === 'supabase' ? 'Supabase Database Record' : 'Simulated Testnet Harness'}
                 </span>
               </div>
-              <p className="text-[11px] leading-relaxed">
-                {account.accountType === 'live'
-                  ? 'Real-time trade replication requires the TradeSync MT5 Expert Advisor (EA) or REST bridge daemon active on the broker server.'
-                  : 'This terminal operates in a simulated demo environment. High-frequency trade copying signals and balances reflect demo executions.'}
+              <p className={`text-[11px] leading-relaxed ${!isSupportedDemoAccountType(account.accountType) ? 'text-rose-300 font-medium' : ''}`}>
+                {!isSupportedDemoAccountType(account.accountType)
+                  ? 'Legacy live MT5 account detected: Blocked — Demo Account Required. Live-account trade replication is disabled platform-wide; only Demo MT5 accounts are supported for broadcasting and copy execution.'
+                  : 'This terminal operates in a Demo-Only environment. Trade copying signals, balances, and executions reflect Demo MT5 accounts.'}
               </p>
             </div>
           </div>

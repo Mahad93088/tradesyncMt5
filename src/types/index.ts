@@ -1,3 +1,11 @@
+import type {
+  SupportedMT5AccountType,
+  LegacyBlockedMT5AccountType,
+  MT5AccountType,
+} from '../lib/accountValidation';
+
+export type { SupportedMT5AccountType, LegacyBlockedMT5AccountType, MT5AccountType };
+
 export type UserRole = 'admin' | 'mentor' | 'trader';
 
 export type AccountStatus = 'active' | 'suspended' | 'pending';
@@ -25,7 +33,7 @@ export interface MT5Account {
   accountNumber: string;
   broker: string;
   server: string;
-  accountType: 'demo' | 'live';
+  accountType: MT5AccountType;
   balance: number;
   equity: number;
   margin: number;

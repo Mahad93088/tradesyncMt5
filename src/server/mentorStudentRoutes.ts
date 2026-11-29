@@ -179,16 +179,18 @@ export function registerMentorStudentRoutes(ctx: Day2RouteContext): void {
           const [{ data: parentAcc }, { data: childAcc }] = await Promise.all([
             dbClient
               .from('mt5_accounts')
-              .select('id')
+              .select('id, account_type')
               .eq('user_id', cleanMentorId)
               .eq('account_role', 'parent')
+              .eq('account_type', 'demo')
               .limit(1)
               .maybeSingle(),
             dbClient
               .from('mt5_accounts')
-              .select('id')
+              .select('id, account_type')
               .eq('user_id', traderId)
               .eq('account_role', 'child')
+              .eq('account_type', 'demo')
               .limit(1)
               .maybeSingle(),
           ]);
@@ -624,16 +626,18 @@ export function registerMentorStudentRoutes(ctx: Day2RouteContext): void {
         const [{ data: parentAcc }, { data: childAcc }] = await Promise.all([
           dbClient
             .from('mt5_accounts')
-            .select('id')
+            .select('id, account_type')
             .eq('user_id', inv.mentor_id)
             .eq('account_role', 'parent')
+            .eq('account_type', 'demo')
             .limit(1)
             .maybeSingle(),
           dbClient
             .from('mt5_accounts')
-            .select('id')
+            .select('id, account_type')
             .eq('user_id', inv.trader_id)
             .eq('account_role', 'child')
+            .eq('account_type', 'demo')
             .limit(1)
             .maybeSingle(),
         ]);
@@ -903,30 +907,39 @@ export function registerMentorStudentRoutes(ctx: Day2RouteContext): void {
         const [{ data: parentAcc }, { data: childAcc }] = await Promise.all([
           dbClient
             .from('mt5_accounts')
-            .select('id')
+            .select('id, account_type')
             .eq('user_id', inv.mentor_id)
             .eq('account_role', 'parent')
+            .eq('account_type', 'demo')
             .limit(1)
             .maybeSingle(),
           req.body?.childAccountId && isValidUUID(req.body.childAccountId)
             ? dbClient
                 .from('mt5_accounts')
-                .select('id')
+                .select('id, account_type')
                 .eq('id', req.body.childAccountId)
                 .eq('user_id', caller.user.id)
                 .eq('account_role', 'child')
                 .maybeSingle()
             : dbClient
                 .from('mt5_accounts')
-                .select('id')
+                .select('id, account_type')
                 .eq('user_id', caller.user.id)
                 .eq('account_role', 'child')
+                .eq('account_type', 'demo')
                 .limit(1)
                 .maybeSingle(),
         ]);
 
         if (!parentAcc?.id) {
           return res.status(400).json({ success: false, error: 'Mentor has not connected a Parent MT5 Demo account yet.' });
+        }
+        if (childAcc && childAcc.account_type && String(childAcc.account_type).toLowerCase() !== 'demo') {
+          return res.status(403).json({
+            success: false,
+            code: 'DEMO_ONLY_SAFETY_BLOCK',
+            error: 'Safety block: Only Demo MT5 accounts can be linked for copy trading.',
+          });
         }
         if (!childAcc?.id) {
           return res.status(400).json({ success: false, error: 'Connect your Child MT5 Demo account before accepting this invitation.' });

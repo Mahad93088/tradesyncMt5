@@ -29,6 +29,7 @@ import {
 import { registerDay2Routes } from './day2Routes.ts';
 import { registerBrokerRoutes } from './brokerRoutes.ts';
 import { registerMentorStudentRoutes } from './mentorStudentRoutes.ts';
+import { parseStrictNonNegativeBalance } from '../lib/accountValidation.ts';
 import type { MappingExecutionStatus } from '../types';
 
 dotenv.config();
@@ -78,6 +79,7 @@ export interface ApiAppDependencies {
   serviceRoleClientOverride?: SupabaseClient | null;
   authUserResolverOverride?: (token: string) => Promise<{ user: any; error?: any }>;
   supabaseUrlOverride?: string;
+  publishableKeyOverride?: string;
   serviceRoleKeyOverride?: string;
   allowedOriginsOverride?: string[];
   rateLimitOverrides?: Partial<Record<'ea_bridge' | 'webhook' | 'auth_sensitive' | 'default_api', number>>;
@@ -149,10 +151,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
     return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(uuid.trim());
   };
 
-  // Supabase Configuration (Vercel & Node environment variables)
-  const FALLBACK_PROJECT_REF = 'wwujgvgyrcjxaobgfvwb';
-  const FALLBACK_PUBLISHABLE_KEY = 'sb_publishable_qpUeMJZNYbgXqSf5yRlOog_OrCN7w-V';
-
+  // Supabase Configuration (Vercel & Node environment variables — no hardcoded fallbacks)
   const rawSupabaseUrl = cleanEnvValue(
     process.env.VITE_SUPABASE_URL ||
     process.env.SUPABASE_URL ||
@@ -166,8 +165,10 @@ export function createApiApp(deps?: ApiAppDependencies) {
 
   const effectiveServerUrl = deps?.supabaseUrlOverride !== undefined
     ? deps.supabaseUrlOverride
-    : (!isPlaceholderValue(rawSupabaseUrl) ? rawSupabaseUrl : FALLBACK_PROJECT_REF);
-  const effectivePublishableKey = !isPlaceholderValue(rawPublishableKey) ? rawPublishableKey : FALLBACK_PUBLISHABLE_KEY;
+    : (!isPlaceholderValue(rawSupabaseUrl) ? rawSupabaseUrl : '');
+  const effectivePublishableKey = deps?.publishableKeyOverride !== undefined
+    ? deps.publishableKeyOverride
+    : (!isPlaceholderValue(rawPublishableKey) ? rawPublishableKey : '');
 
   const supabaseUrl = normalizeSupabaseUrl(effectiveServerUrl);
   const publishableKey = effectivePublishableKey;
@@ -290,15 +291,23 @@ export function createApiApp(deps?: ApiAppDependencies) {
       return null;
     }
 
-    if (!supabaseUrl || !publishableKey) {
-      res.status(503).json({ success: false, error: 'Supabase configuration is unavailable on the server.' });
+    const explicitEmptyConfig = deps?.supabaseUrlOverride === '' || deps?.publishableKeyOverride === '';
+    if (explicitEmptyConfig || (!deps?.authUserResolverOverride && (!supabaseUrl || !publishableKey))) {
+      res.status(503).json({
+        success: false,
+        code: 'SUPABASE_CONFIG_MISSING',
+        error: 'Supabase configuration is unavailable on the server.',
+      });
       return null;
     }
 
-    const authClient = createClient(supabaseUrl, publishableKey, {
-      auth: { autoRefreshToken: false, persistSession: false },
-      global: { headers: { Authorization: `Bearer ${token}` } },
-    });
+    const authClient =
+      supabaseUrl && publishableKey
+        ? createClient(supabaseUrl, publishableKey, {
+            auth: { autoRefreshToken: false, persistSession: false },
+            global: { headers: { Authorization: `Bearer ${token}` } },
+          })
+        : (null as any);
 
     let callerUser: any = null;
     let authError: any = null;
@@ -324,6 +333,14 @@ export function createApiApp(deps?: ApiAppDependencies) {
     }
 
     const queryClient = serviceClient || authClient;
+    if (!queryClient) {
+      res.status(503).json({
+        success: false,
+        code: 'SUPABASE_CONFIG_MISSING',
+        error: 'Supabase configuration is unavailable on the server.',
+      });
+      return null;
+    }
     const { data: callerProfile, error: profErr } = await queryClient
       .from('profiles')
       .select('id, email, full_name, role, status')
@@ -374,6 +391,10 @@ export function createApiApp(deps?: ApiAppDependencies) {
   // System Health Endpoint
   registerRoute('get', '/api/health', (_req: Request, res: Response) => {
     const serviceReady = hasServiceRoleAccess;
+    const missingServerEnv: string[] = [];
+    if (!supabaseUrl) missingServerEnv.push('SUPABASE_URL');
+    if (!publishableKey) missingServerEnv.push('SUPABASE_ANON_KEY');
+    if (!serviceReady) missingServerEnv.push('SUPABASE_SERVICE_ROLE_KEY');
     res.json({
       status: 'ok',
       service: 'TradeSync MT5 Server Bridge',
@@ -385,7 +406,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
       hasServiceRole: serviceReady,
       bridgePersistenceReady: serviceReady,
       serviceRoleRequiredForClient: false,
-      missingServerEnv: serviceReady ? [] : ['SUPABASE_SERVICE_ROLE_KEY'],
+      missingServerEnv,
       timestamp: new Date().toISOString(),
     });
   });
@@ -2612,8 +2633,8 @@ export function createApiApp(deps?: ApiAppDependencies) {
         brokerServer,
         accountNumber,
         accountType = 'demo',
-        balance = 10000,
-        equity = 10000,
+        balance,
+        equity,
         currency = 'USD',
         leverage = 100,
         userId,
@@ -2735,6 +2756,29 @@ export function createApiApp(deps?: ApiAppDependencies) {
         }
 
         targetUserId = matchedProfiles[0].id;
+      }
+
+      const balanceValidation = parseStrictNonNegativeBalance(balance, 'Balance');
+      if (!balanceValidation.valid || balanceValidation.value === undefined) {
+        return res.status(400).json({
+          success: false,
+          code: 'INVALID_BALANCE',
+          error: balanceValidation.error || 'Balance must be a valid non-negative number.',
+        });
+      }
+      const parsedBalance = balanceValidation.value;
+
+      let parsedEquity = parsedBalance;
+      if (equity !== undefined) {
+        const equityValidation = parseStrictNonNegativeBalance(equity, 'Equity');
+        if (!equityValidation.valid || equityValidation.value === undefined) {
+          return res.status(400).json({
+            success: false,
+            code: 'INVALID_BALANCE',
+            error: equityValidation.error || 'Equity must be a valid non-negative number.',
+          });
+        }
+        parsedEquity = equityValidation.value;
       }
 
       let parsedLotConfig = parseAndValidateAssignmentLotFields(role === 'child' ? lotSettings : undefined, null, 'parent_lot');
@@ -2913,10 +2957,10 @@ export function createApiApp(deps?: ApiAppDependencies) {
         broker_name: resolvedBrokerName,
         account_role: role,
         account_type: normalizedAccountType,
-        balance: Number(balance) || 10000,
-        equity: Number(equity || balance) || 10000,
+        balance: parsedBalance,
+        equity: parsedEquity,
         margin: 0,
-        free_margin: Number(balance) || 10000,
+        free_margin: parsedBalance,
         currency: currency || 'USD',
         leverage: Number(leverage) || 100,
         connection_status: 'disconnected',
@@ -2936,8 +2980,8 @@ export function createApiApp(deps?: ApiAppDependencies) {
           broker_name: resolvedBrokerName,
           account_role: role,
           account_type: normalizedAccountType,
-          balance: Number(balance) || 10000,
-          equity: Number(equity || balance) || 10000,
+          balance: parsedBalance,
+          equity: parsedEquity,
           currency: currency || 'USD',
           leverage: Number(leverage) || 100,
           connection_status: 'disconnected',
@@ -3061,8 +3105,8 @@ export function createApiApp(deps?: ApiAppDependencies) {
           brokerServer: cleanBrokerServer,
           accountRole: role,
           accountType: normalizedAccountType,
-          balance: Number(balance) || 10000,
-          equity: Number(equity || balance) || 10000,
+          balance: parsedBalance,
+          equity: parsedEquity,
           currency,
           leverage: Number(leverage) || 100,
           connectionStatus: 'disconnected',
@@ -3107,8 +3151,8 @@ export function createApiApp(deps?: ApiAppDependencies) {
         brokerServer,
         accountNumber,
         accountType = 'demo',
-        balance = 10000,
-        equity = 10000,
+        balance,
+        equity,
         currency = 'USD',
         leverage = 100,
         userId,
@@ -3217,6 +3261,29 @@ export function createApiApp(deps?: ApiAppDependencies) {
       const cleanAccNumber = String(accountNumber).trim();
       const cleanBrokerServer = String(brokerServer).trim();
       const cleanBrokerName = String(brokerName || 'XM').trim();
+
+      const balanceValidation = parseStrictNonNegativeBalance(balance, 'Balance');
+      if (!balanceValidation.valid || balanceValidation.value === undefined) {
+        return res.status(400).json({
+          success: false,
+          code: 'INVALID_BALANCE',
+          error: balanceValidation.error || 'Balance must be a valid non-negative number.',
+        });
+      }
+      const parsedBalance = balanceValidation.value;
+
+      let parsedEquity = parsedBalance;
+      if (equity !== undefined) {
+        const equityValidation = parseStrictNonNegativeBalance(equity, 'Equity');
+        if (!equityValidation.valid || equityValidation.value === undefined) {
+          return res.status(400).json({
+            success: false,
+            code: 'INVALID_BALANCE',
+            error: equityValidation.error || 'Equity must be a valid non-negative number.',
+          });
+        }
+        parsedEquity = equityValidation.value;
+      }
 
       const parsedLotConfig = parseAndValidateAssignmentLotFields(
         role === 'child' ? lotSettings : undefined,
@@ -3376,8 +3443,8 @@ export function createApiApp(deps?: ApiAppDependencies) {
           broker_name: resolvedBrokerName,
           account_role: role,
           account_type: normalizedAccountType,
-          balance: Number(balance) || 10000,
-          equity: Number(equity || balance) || 10000,
+          balance: parsedBalance,
+          equity: parsedEquity,
           currency: currency || 'USD',
           leverage: Number(leverage) || 100,
           connection_status: 'disconnected',
@@ -3402,10 +3469,10 @@ export function createApiApp(deps?: ApiAppDependencies) {
           broker_name: resolvedBrokerName,
           account_role: role,
           account_type: normalizedAccountType,
-          balance: Number(balance) || 10000,
-          equity: Number(equity || balance) || 10000,
+          balance: parsedBalance,
+          equity: parsedEquity,
           margin: 0,
-          free_margin: Number(balance) || 10000,
+          free_margin: parsedBalance,
           currency: currency || 'USD',
           leverage: Number(leverage) || 100,
           connection_status: 'disconnected',
@@ -3505,8 +3572,8 @@ export function createApiApp(deps?: ApiAppDependencies) {
           brokerServer: cleanBrokerServer,
           accountRole: role,
           accountType: normalizedAccountType,
-          balance: Number(balance) || 10000,
-          equity: Number(equity || balance) || 10000,
+          balance: parsedBalance,
+          equity: parsedEquity,
           currency,
           leverage: Number(leverage) || 100,
           connectionStatus: 'disconnected',
@@ -4113,8 +4180,10 @@ export function createApiApp(deps?: ApiAppDependencies) {
         });
       }
 
-      parentBalance = Number(parentAcc.balance) || 10000;
-      parentEquity = Number(parentAcc.equity) || parentBalance;
+      const parentBalParsed = parseStrictNonNegativeBalance(parentAcc.balance, 'Parent Balance');
+      parentBalance = parentBalParsed.valid && parentBalParsed.value !== undefined ? parentBalParsed.value : 0;
+      const parentEqParsed = parseStrictNonNegativeBalance(parentAcc.equity, 'Parent Equity');
+      parentEquity = parentEqParsed.valid && parentEqParsed.value !== undefined ? parentEqParsed.value : parentBalance;
 
       const { data: mentorProfile, error: mentorProfErr } = await dbClient
         .from('profiles')
@@ -5620,9 +5689,10 @@ export function createApiApp(deps?: ApiAppDependencies) {
 
       const { data: parentAccs, error: pErr } = await dbClient
         .from('mt5_accounts')
-        .select('id, user_id, account_role')
+        .select('id, user_id, account_role, account_type')
         .eq('user_id', matchedMentor.id)
         .eq('account_role', 'parent')
+        .eq('account_type', 'demo')
         .limit(1);
 
       if (pErr) return res.status(500).json({ success: false, error: pErr.message });
@@ -5630,7 +5700,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
         return res.status(400).json({
           success: false,
           code: 'MENTOR_NO_PARENT_ACCOUNT',
-          error: 'Selected mentor has not connected a Parent Master MT5 account yet.',
+          error: 'Selected mentor has not connected a Parent Master MT5 Demo account yet.',
         });
       }
       const parentAcc = parentAccs[0];
@@ -5643,13 +5713,13 @@ export function createApiApp(deps?: ApiAppDependencies) {
         }
         let { data: childAcc, error: cErr } = await dbClient
           .from('mt5_accounts')
-          .select('id, user_id, account_role, trading_symbol, verified_symbol_specs')
+          .select('id, user_id, account_role, account_type, trading_symbol, verified_symbol_specs')
           .eq('id', String(childAccountId).trim())
           .maybeSingle();
         if (cErr && (isMissingRelationError(cErr) || isMissingRiskColumnError(cErr))) {
           const fallbackChild = await dbClient
             .from('mt5_accounts')
-            .select('id, user_id, account_role')
+            .select('id, user_id, account_role, account_type')
             .eq('id', String(childAccountId).trim())
             .maybeSingle();
           childAcc = fallbackChild.data as any;
@@ -5659,21 +5729,30 @@ export function createApiApp(deps?: ApiAppDependencies) {
         if (!childAcc || childAcc.user_id !== targetTraderId || childAcc.account_role !== 'child') {
           return res.status(403).json({ success: false, error: 'Child account not found or does not belong to target trader.' });
         }
+        if (childAcc.account_type && String(childAcc.account_type).toLowerCase() !== 'demo') {
+          return res.status(403).json({
+            success: false,
+            code: 'DEMO_ONLY_SAFETY_BLOCK',
+            error: 'Safety block: Only Demo MT5 accounts can be linked for copy trading.',
+          });
+        }
         resolvedChildId = childAcc.id;
         resolvedChildAcc = childAcc;
       } else {
         let ownChildrenRes: any = await dbClient
           .from('mt5_accounts')
-          .select('id, trading_symbol, verified_symbol_specs')
+          .select('id, account_type, trading_symbol, verified_symbol_specs')
           .eq('user_id', targetTraderId)
           .eq('account_role', 'child')
+          .eq('account_type', 'demo')
           .limit(1);
         if (ownChildrenRes.error && (isMissingRelationError(ownChildrenRes.error) || isMissingRiskColumnError(ownChildrenRes.error))) {
           ownChildrenRes = await dbClient
             .from('mt5_accounts')
-            .select('id')
+            .select('id, account_type')
             .eq('user_id', targetTraderId)
             .eq('account_role', 'child')
+            .eq('account_type', 'demo')
             .limit(1);
         }
         resolvedChildAcc = ownChildrenRes.data?.[0] || null;

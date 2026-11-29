@@ -248,7 +248,7 @@ CREATE TABLE mt5_accounts (
     account_number TEXT NOT NULL,
     broker TEXT NOT NULL,
     server TEXT NOT NULL,
-    account_type TEXT NOT NULL DEFAULT 'live',
+    account_type TEXT NOT NULL DEFAULT 'demo' CHECK (account_type = 'demo'),
     balance NUMERIC(15, 2) NOT NULL DEFAULT 0.00,
     equity NUMERIC(15, 2) NOT NULL DEFAULT 0.00,
     margin NUMERIC(15, 2) NOT NULL DEFAULT 0.00,

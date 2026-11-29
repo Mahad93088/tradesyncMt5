@@ -36,6 +36,10 @@ import { ensureValidSession, isJwtExpiredError } from '../../lib/sessionManager'
 import { CreateDemoAccountModal } from './CreateDemoAccountModal';
 import { RegisterMT5AccountModal } from './RegisterMT5AccountModal';
 import { Key } from 'lucide-react';
+import {
+  BLOCKED_LIVE_ACCOUNT_LABEL,
+  isSupportedDemoAccountType,
+} from '../../lib/accountValidation';
 
 interface AssignParentModalProps {
   isOpen: boolean;
@@ -174,6 +178,8 @@ export const AssignParentModal: React.FC<AssignParentModalProps> = ({
 
   const effectiveParents = internalParents.length > 0 ? internalParents : allParents;
   const effectiveChildren = internalChildren.length > 0 ? internalChildren : allChildren;
+  const selectableParents = effectiveParents.filter((p) => isSupportedDemoAccountType(p.accountType));
+  const selectableChildren = effectiveChildren.filter((c) => isSupportedDemoAccountType(c.accountType));
 
   // Set default selection when modal opens or when accounts change
   useEffect(() => {
@@ -203,17 +209,18 @@ export const AssignParentModal: React.FC<AssignParentModalProps> = ({
         setSelectedChildId(child.id);
 
         if (child.assignedParentAccountId) {
-          setSelectedParentId(child.assignedParentAccountId);
+          const assignedParent = selectableParents.find((p) => p.id === child.assignedParentAccountId);
+          setSelectedParentId(assignedParent ? assignedParent.id : (selectableParents[0]?.id || ''));
         } else if (child.assignedMentorId) {
-          const matchingParent = effectiveParents.find(
+          const matchingParent = selectableParents.find(
             (p) => p.userId === child.assignedMentorId || toValidUUID(p.userId) === toValidUUID(child.assignedMentorId)
           );
-          setSelectedParentId(matchingParent ? matchingParent.id : (effectiveParents[0]?.id || ''));
+          setSelectedParentId(matchingParent ? matchingParent.id : (selectableParents[0]?.id || ''));
         } else {
-          // Select first eligible parent that does not belong to the same user
-          const eligibleParent = effectiveParents.find(
+          // Select first eligible demo parent that does not belong to the same user
+          const eligibleParent = selectableParents.find(
             (p) => p.userId !== child.userId && toValidUUID(p.userId) !== toValidUUID(child.userId)
-          ) || effectiveParents[0];
+          ) || selectableParents[0];
           setSelectedParentId(eligibleParent?.id || '');
         }
 
@@ -225,32 +232,32 @@ export const AssignParentModal: React.FC<AssignParentModalProps> = ({
           setLotMultiplier(child.lotMultiplier || 1.0);
         }
       } else {
-        if (!selectedChildId && effectiveChildren.length > 0) {
-          setSelectedChildId(effectiveChildren[0].id);
+        if (!selectedChildId && selectableChildren.length > 0) {
+          setSelectedChildId(selectableChildren[0].id);
         }
-        if (!selectedParentId && effectiveParents.length > 0) {
-          setSelectedParentId(effectiveParents[0].id);
+        if (!selectedParentId && selectableParents.length > 0) {
+          setSelectedParentId(selectableParents[0].id);
         }
       }
     } else {
       const parent = targetAccount as ParentAccountItem | null;
       if (parent) {
         setSelectedParentId(parent.id);
-        // Find unassigned child that belongs to a different user
-        const eligibleChild = effectiveChildren.find(
+        // Find unassigned demo child that belongs to a different user
+        const eligibleChild = selectableChildren.find(
           (c) => (!c.isAssigned || c.assignedMentorId === parent.userId) &&
                  c.userId !== parent.userId &&
                  toValidUUID(c.userId) !== toValidUUID(parent.userId)
-        ) || effectiveChildren.find(
+        ) || selectableChildren.find(
           (c) => c.userId !== parent.userId && toValidUUID(c.userId) !== toValidUUID(parent.userId)
-        ) || effectiveChildren[0];
+        ) || selectableChildren[0];
         setSelectedChildId(eligibleChild?.id || '');
       } else {
-        if (!selectedParentId && effectiveParents.length > 0) {
-          setSelectedParentId(effectiveParents[0].id);
+        if (!selectedParentId && selectableParents.length > 0) {
+          setSelectedParentId(selectableParents[0].id);
         }
-        if (!selectedChildId && effectiveChildren.length > 0) {
-          const unassignedChild = effectiveChildren.find((c) => !c.isAssigned) || effectiveChildren[0];
+        if (!selectedChildId && selectableChildren.length > 0) {
+          const unassignedChild = selectableChildren.find((c) => !c.isAssigned) || selectableChildren[0];
           setSelectedChildId(unassignedChild?.id || '');
         }
       }
@@ -278,8 +285,12 @@ export const AssignParentModal: React.FC<AssignParentModalProps> = ({
     (c) => c.id === selectedChildId || c.userId === selectedChildId || toValidUUID(c.id) === selectedChildId
   );
 
-  const hasParents = effectiveParents.length > 0;
-  const hasChildren = effectiveChildren.length > 0;
+  const isChosenParentBlockedLegacy = Boolean(chosenParent && !isSupportedDemoAccountType(chosenParent.accountType));
+  const isChosenChildBlockedLegacy = Boolean(chosenChild && !isSupportedDemoAccountType(chosenChild.accountType));
+  const hasBlockedLegacySelection = isChosenParentBlockedLegacy || isChosenChildBlockedLegacy;
+
+  const hasParents = selectableParents.length > 0;
+  const hasChildren = selectableChildren.length > 0;
   const hasAccounts = hasParents && hasChildren;
 
   // Helper: check if a UUID is a sandbox/demo mock ID
@@ -556,7 +567,12 @@ export const AssignParentModal: React.FC<AssignParentModalProps> = ({
     setErrorMessage(null);
 
     if (!chosenParent || !chosenChild) {
-      setErrorMessage('Please select both a valid Parent Mentor and a Follower Child account.');
+      setErrorMessage('Please select both a valid Parent Mentor and a Follower Child Demo account.');
+      return;
+    }
+
+    if (!isSupportedDemoAccountType(chosenParent.accountType) || !isSupportedDemoAccountType(chosenChild.accountType)) {
+      setErrorMessage(`${BLOCKED_LIVE_ACCOUNT_LABEL}: Only MT5 Demo accounts can be selected for new assignments.`);
       return;
     }
 
@@ -1031,6 +1047,18 @@ export const AssignParentModal: React.FC<AssignParentModalProps> = ({
               </div>
             )}
 
+            {hasBlockedLegacySelection && (
+              <div className="rounded-lg border border-rose-700/70 bg-rose-950/60 p-3 flex items-start gap-2.5 text-xs text-rose-200 animate-in fade-in">
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-rose-400" />
+                <div className="space-y-0.5">
+                  <span className="font-bold block text-rose-300">{BLOCKED_LIVE_ACCOUNT_LABEL}</span>
+                  <span className="text-[11px] leading-relaxed block text-rose-200/90">
+                    One or more selected records use a legacy non-demo account type. Only MT5 Demo accounts can be selected for new assignments.
+                  </span>
+                </div>
+              </div>
+            )}
+
             {/* Standard Error Message Display */}
             {errorMessage && !isSessionExpired && (
               <div className="rounded-lg border border-rose-800 bg-rose-950/40 p-3 flex items-start gap-2.5 text-xs text-rose-300 animate-in fade-in">
@@ -1109,7 +1137,7 @@ export const AssignParentModal: React.FC<AssignParentModalProps> = ({
                 </label>
                 <div className="flex items-center gap-2">
                   <span className="text-[10px] text-slate-500 font-mono">
-                    {effectiveParents.length} eligible parent{effectiveParents.length === 1 ? '' : 's'}
+                    {selectableParents.length} eligible demo parent{selectableParents.length === 1 ? '' : 's'}
                   </span>
                   <button
                     type="button"
@@ -1141,14 +1169,21 @@ export const AssignParentModal: React.FC<AssignParentModalProps> = ({
                 disabled={type === 'parent' && Boolean(targetAccount)}
                 className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500 disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                {!hasParents ? (
-                  <option value="">No active parent accounts available (Create or Seed demo accounts)</option>
+                {!hasParents && !isChosenParentBlockedLegacy ? (
+                  <option value="">No active demo parent accounts available (Create or Seed demo accounts)</option>
                 ) : (
-                  effectiveParents.map((parent) => (
-                    <option key={parent.id} value={parent.id}>
-                      {parent.mentorName} — MT5 #{parent.accountNumber} ({parent.brokerName}) [${parent.balance.toLocaleString()}]
-                    </option>
-                  ))
+                  <>
+                    {isChosenParentBlockedLegacy && chosenParent && (
+                      <option value={chosenParent.id}>
+                        {chosenParent.mentorName} — MT5 #{chosenParent.accountNumber} [{BLOCKED_LIVE_ACCOUNT_LABEL}]
+                      </option>
+                    )}
+                    {selectableParents.map((parent) => (
+                      <option key={parent.id} value={parent.id}>
+                        {parent.mentorName} — MT5 #{parent.accountNumber} ({parent.brokerName}) [Demo | ${parent.balance.toLocaleString()}]
+                      </option>
+                    ))}
+                  </>
                 )}
               </select>
 
@@ -1274,7 +1309,7 @@ export const AssignParentModal: React.FC<AssignParentModalProps> = ({
                 </label>
                 <div className="flex items-center gap-2">
                   <span className="text-[10px] text-slate-500 font-mono">
-                    {effectiveChildren.length} eligible child{effectiveChildren.length === 1 ? '' : 'ren'}
+                    {selectableChildren.length} eligible demo child{selectableChildren.length === 1 ? '' : 'ren'}
                   </span>
                   <button
                     type="button"
@@ -1306,15 +1341,22 @@ export const AssignParentModal: React.FC<AssignParentModalProps> = ({
                 disabled={type === 'child' && Boolean(targetAccount)}
                 className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500 disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                {!hasChildren ? (
-                  <option value="">No follower child accounts available (Create or Seed demo accounts)</option>
+                {!hasChildren && !isChosenChildBlockedLegacy ? (
+                  <option value="">No follower demo child accounts available (Create or Seed demo accounts)</option>
                 ) : (
-                  effectiveChildren.map((child) => (
-                    <option key={child.id} value={child.id}>
-                      {child.traderName} — MT5 #{child.accountNumber} ({child.brokerName}) [${child.balance.toLocaleString()}]
-                      {child.isAssigned ? ` [Linked to: ${child.assignedMentorName || 'Active'}]` : ' [Unassigned]'}
-                    </option>
-                  ))
+                  <>
+                    {isChosenChildBlockedLegacy && chosenChild && (
+                      <option value={chosenChild.id}>
+                        {chosenChild.traderName} — MT5 #{chosenChild.accountNumber} [{BLOCKED_LIVE_ACCOUNT_LABEL}]
+                      </option>
+                    )}
+                    {selectableChildren.map((child) => (
+                      <option key={child.id} value={child.id}>
+                        {child.traderName} — MT5 #{child.accountNumber} ({child.brokerName}) [Demo | ${child.balance.toLocaleString()}]
+                        {child.isAssigned ? ` [Linked to: ${child.assignedMentorName || 'Active'}]` : ' [Unassigned]'}
+                      </option>
+                    ))}
+                  </>
                 )}
               </select>
 
@@ -1506,6 +1548,7 @@ export const AssignParentModal: React.FC<AssignParentModalProps> = ({
                   isSubmitting ||
                   showSuccessToast ||
                   !hasAccounts ||
+                  hasBlockedLegacySelection ||
                   isSelfAssignment ||
                   (!isParentMentorVerified && !selectedMentorProfileId) ||
                   (!isChildTraderVerified && !selectedTraderProfileId)

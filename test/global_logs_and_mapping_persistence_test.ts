@@ -593,6 +593,7 @@ async function runTests() {
         brokerServer: 'XMGlobal-MT5 2',
         accountNumber: '600202',
         accountType: 'demo',
+        balance: 10000,
       },
     });
     assert.ok(regDemoRes.status === 200 || regDemoRes.status === 201, `Expected 200/201, got ${regDemoRes.status}`);

@@ -506,6 +506,7 @@ async function runTests() {
         accountNumber: '6002001',
         brokerServer: 'XMGlobal-MT5',
         accountType: 'DEMO',
+        balance: 10000,
       }),
     });
     assert.strictEqual(adminNormRes.status, 200, 'Admin registration with DEMO must normalize and succeed');
@@ -526,6 +527,7 @@ async function runTests() {
         accountNumber: '6002002',
         brokerServer: 'XMGlobal-MT5',
         accountType: ' demo ',
+        balance: 10000,
       }),
     });
     assert.strictEqual(traderNormRes.status, 200, "Self-service registration with ' demo ' must normalize and succeed");

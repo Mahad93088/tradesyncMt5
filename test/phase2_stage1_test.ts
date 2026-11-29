@@ -398,6 +398,7 @@ async function runStage1Tests() {
           brokerName: 'XM',
           brokerServer: 'XMGlobal-MT5 7',
           accountNumber: '88001100',
+          balance: 10000,
         }),
       });
       assert.strictEqual(resNoMentor.status, 400);
@@ -414,6 +415,7 @@ async function runStage1Tests() {
           brokerServer: 'XMGlobal-MT5 7',
           accountNumber: '88001101',
           userId: adminId,
+          balance: 10000,
         }),
       });
       assert.strictEqual(resAdminAsMentor.status, 400);
@@ -429,6 +431,7 @@ async function runStage1Tests() {
           brokerServer: 'XMGlobal-MT5 7',
           accountNumber: '88001102',
           userId: traderId,
+          balance: 10000,
         }),
       });
       assert.strictEqual(resTraderAsMentor.status, 400);
@@ -444,6 +447,7 @@ async function runStage1Tests() {
           brokerServer: 'XMGlobal-MT5 7',
           accountNumber: '88001103',
           userId: suspendedMentorId,
+          balance: 10000,
         }),
       });
       assert.strictEqual(resSuspMentor.status, 403);
@@ -567,6 +571,7 @@ async function runStage1Tests() {
           accountNumber: '55119999',
           userId: traderId,
           parentAccountId: 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+          balance: 10000,
           lotSettings: { copyMode: 'multiplier', multiplier: 1.0 },
         }),
       });

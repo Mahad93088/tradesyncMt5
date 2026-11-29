@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { StatusBadge } from '../common/StatusBadge';
 import { ParentAccountItem, ChildAccountItem, mt5AdminService } from '../../services/mt5AdminService';
+import { BLOCKED_LIVE_ACCOUNT_LABEL, isSupportedDemoAccountType } from '../../lib/accountValidation';
 import { AccountDetailsModal } from './AccountDetailsModal';
 import { AssignParentModal } from './AssignParentModal';
 import { CreateDemoAccountModal } from './CreateDemoAccountModal';
@@ -315,7 +316,7 @@ export const ParentAccountsView: React.FC = () => {
               </span>
             </div>
             <p className="text-slate-400 text-[11px] leading-relaxed">
-              Parent terminals broadcast orders to child terminals based on Row-Level Security and active mentor assignments. Demo accounts are simulated sandbox bridges for testing sizing and execution routing.
+              Parent terminals broadcast demo orders to child terminals based on Row-Level Security and active mentor assignments. Only Demo MT5 accounts are permitted for copy trading; any legacy live records remain blocked for admin inspection only.
             </p>
           </div>
         </div>
@@ -354,7 +355,7 @@ export const ParentAccountsView: React.FC = () => {
           >
             <option value="all">All Account Types</option>
             <option value="demo">Demo Only</option>
-            <option value="live">Live Broker</option>
+            <option value="live">{BLOCKED_LIVE_ACCOUNT_LABEL} (Legacy)</option>
           </select>
         </div>
       </div>
@@ -425,11 +426,11 @@ export const ParentAccountsView: React.FC = () => {
                     {/* Account Type */}
                     <td className="py-3 px-4">
                       <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase border ${
-                        parent.accountType === 'live'
+                        !isSupportedDemoAccountType(parent.accountType)
                           ? 'bg-rose-950/70 text-rose-300 border-rose-800'
                           : 'bg-cyan-950/70 text-cyan-300 border-cyan-800'
                       }`}>
-                        {parent.accountType}
+                        {isSupportedDemoAccountType(parent.accountType) ? 'Demo' : BLOCKED_LIVE_ACCOUNT_LABEL}
                       </span>
                     </td>
 

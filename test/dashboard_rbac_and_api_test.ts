@@ -440,6 +440,7 @@ async function runTests() {
         brokerName: 'XM',
         brokerServer: 'XMGlobal-MT5 7',
         accountNumber: '55551111',
+        balance: 10000,
       }),
     });
     assert.strictEqual(badRoleReg.status, 403, 'Trader cannot register a Parent MT5 account');
@@ -452,6 +453,7 @@ async function runTests() {
         brokerName: 'XM',
         brokerServer: 'XMGlobal-MT5 7',
         accountNumber: '88220022', // already owned by traderId
+        balance: 10000,
       }),
     });
     assert.strictEqual(hijackReg.status, 403, 'User cannot hijack an existing MT5 account belonging to another user');
@@ -465,6 +467,7 @@ async function runTests() {
         brokerServer: 'XMGlobal-MT5 7',
         accountNumber: '88229999',
         accountType: 'demo',
+        balance: 10000,
       }),
     });
     assert.strictEqual(validTraderReg.status, 200);

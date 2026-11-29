@@ -82,7 +82,8 @@ CREATE TABLE IF NOT EXISTS public.mt5_accounts (
     broker_server TEXT NOT NULL,
     broker_name TEXT NOT NULL,
     account_role TEXT NOT NULL DEFAULT 'child' CHECK (account_role IN ('parent', 'child')),
-    account_type TEXT NOT NULL CHECK (account_type IN ('demo', 'live')),
+    -- Demo-Only policy enforced across runtime and hardened by Migrations 12 & 13
+    account_type TEXT NOT NULL DEFAULT 'demo' CHECK (account_type = 'demo'),
     balance NUMERIC(15, 2) NOT NULL DEFAULT 0.00,
     equity NUMERIC(15, 2) NOT NULL DEFAULT 0.00,
     margin NUMERIC(15, 2) NOT NULL DEFAULT 0.00,

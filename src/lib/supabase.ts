@@ -1,4 +1,5 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import type { MT5AccountType } from './accountValidation';
 
 // Helper to clean environment variable string (strips quotes, whitespace, and undefined values)
 export const cleanEnvValue = (val?: unknown): string => {
@@ -32,17 +33,13 @@ export const normalizeSupabaseUrl = (url?: string): string => {
   if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
     return trimmed;
   }
-  // Handles domain provided without protocol e.g. "wwujgvgyrcjxaobgfvwb.supabase.co"
+  // Handles domain provided without protocol e.g. "your-project.supabase.co"
   if (trimmed.includes('.supabase.co')) {
     return `https://${trimmed}`;
   }
-  // Handles bare project reference ID (e.g., "wwujgvgyrcjxaobgfvwb")
+  // Handles bare project reference ID
   return `https://${trimmed}.supabase.co`;
 };
-
-// Verified Supabase project credentials for TradeSync MT5
-const FALLBACK_PROJECT_REF = 'wwujgvgyrcjxaobgfvwb';
-const FALLBACK_PUBLISHABLE_KEY = 'sb_publishable_qpUeMJZNYbgXqSf5yRlOog_OrCN7w-V';
 
 // Read from import.meta.env (Vite & Vercel Client-side environment variables)
 const rawUrl = cleanEnvValue(
@@ -55,14 +52,9 @@ const rawAnonKey = cleanEnvValue(
   (typeof import.meta !== 'undefined' && import.meta.env?.NEXT_PUBLIC_SUPABASE_ANON_KEY)
 );
 
-// Resolve effective credentials:
-// Reads import.meta.env; if empty or set to template placeholders, seamlessly falls back
-// to verified project credentials, completely eliminating placeholder-based configuration errors.
-const effectiveUrl = !isPlaceholderValue(rawUrl) ? rawUrl : FALLBACK_PROJECT_REF;
-const effectiveAnonKey = !isPlaceholderValue(rawAnonKey) ? rawAnonKey : FALLBACK_PUBLISHABLE_KEY;
-
-export const supabaseUrl = normalizeSupabaseUrl(effectiveUrl);
-export const supabaseAnonKey = effectiveAnonKey;
+// Strictly require explicit environment variables — zero hardcoded project fallbacks
+export const supabaseUrl = !isPlaceholderValue(rawUrl) ? normalizeSupabaseUrl(rawUrl) : '';
+export const supabaseAnonKey = !isPlaceholderValue(rawAnonKey) ? rawAnonKey : '';
 
 export const isSupabaseConfigured = (): boolean => {
   return Boolean(
@@ -73,6 +65,14 @@ export const isSupabaseConfigured = (): boolean => {
     !isPlaceholderValue(supabaseAnonKey) &&
     supabaseAnonKey.length >= 20
   );
+};
+
+export const getSupabaseConfigError = (): string | null => {
+  if (isSupabaseConfigured()) return null;
+  const missing: string[] = [];
+  if (!supabaseUrl) missing.push('VITE_SUPABASE_URL');
+  if (!supabaseAnonKey || supabaseAnonKey.length < 20) missing.push('VITE_SUPABASE_ANON_KEY');
+  return `Supabase client is not configured (${missing.join(', ') || 'invalid environment variables'}). Configure environment variables for Cloud Mode or enter Local Demo Sandbox.`;
 };
 
 // Types for Supabase Database
@@ -103,7 +103,7 @@ export interface DbMT5Account {
   broker_server: string;
   broker_name: string;
   account_role: 'parent' | 'child';
-  account_type: 'demo' | 'live';
+  account_type: MT5AccountType;
   balance: number;
   equity: number;
   margin: number;
@@ -151,15 +151,39 @@ export interface DbTradeFeedback {
   created_at: string;
 }
 
-// Live client instance initialized with verified Supabase credentials
-export const supabase: SupabaseClient = createClient(
-  supabaseUrl,
-  supabaseAnonKey,
-  {
+let cachedClient: SupabaseClient | null = null;
+
+/**
+ * Lazily returns the configured Supabase browser client.
+ * Throws a clear configuration error without making any network requests when unconfigured.
+ */
+export function getSupabaseClient(): SupabaseClient {
+  if (cachedClient) return cachedClient;
+  const configError = getSupabaseConfigError();
+  if (configError) {
+    throw new Error(configError);
+  }
+  cachedClient = createClient(supabaseUrl, supabaseAnonKey, {
     auth: {
       persistSession: true,
       autoRefreshToken: true,
       detectSessionInUrl: true,
     },
-  }
-);
+  });
+  return cachedClient;
+}
+
+/**
+ * Lazy proxy preserving existing `supabase` import ergonomics while guaranteeing
+ * zero network requests or client initialization when environment variables are absent.
+ */
+export const supabase: SupabaseClient = new Proxy({} as SupabaseClient, {
+  get(_target, prop) {
+    if (prop === 'then' || prop === '$$typeof' || typeof prop === 'symbol') {
+      return undefined;
+    }
+    const client = getSupabaseClient();
+    const value = (client as any)[prop];
+    return typeof value === 'function' ? value.bind(client) : value;
+  },
+});

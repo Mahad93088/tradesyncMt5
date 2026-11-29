@@ -803,6 +803,7 @@ async function runTests() {
         brokerName: 'XM Global',
         brokerServer: 'xmglobal_mt5 2',
         tradingSymbol: 'GOLD',
+        balance: 10000,
       },
     });
     assert.strictEqual(validSymRegRes.status, 200);
@@ -820,6 +821,7 @@ async function runTests() {
         brokerName: 'XM Global',
         brokerServer: 'xmglobal_mt5 2',
         tradingSymbol: 'XAUUSD.a',
+        balance: 10000,
       },
     });
     assert.strictEqual(mismatchSymRegRes.status, 400);

@@ -430,9 +430,9 @@ export const MT5AccountsManagementView: React.FC<MT5AccountsManagementViewProps>
                       </td>
 
                       <td className="px-4 py-3.5">
-                        <AdminStatusText status={item.accountType === 'live' ? 'error' : 'verified'} />
+                        <AdminStatusText status={item.accountType !== 'demo' ? 'error' : 'verified'} />
                         <div className="text-[10px] font-mono text-slate-500 mt-0.5">
-                          {item.accountType === 'live' ? 'Live (Blocked)' : 'Demo Only'}
+                          {item.accountType !== 'demo' ? 'Blocked — Demo Account Required' : 'Demo Only'}
                         </div>
                       </td>
 

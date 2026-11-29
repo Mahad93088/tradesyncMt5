@@ -17,6 +17,7 @@ import {
   Link2
 } from 'lucide-react';
 import { mt5AdminService, ParentAccountItem } from '../../services/mt5AdminService';
+import { isSupportedDemoAccountType, parseStrictNonNegativeBalance } from '../../lib/accountValidation';
 import { useAuth } from '../../contexts/AuthContext';
 import { useApp } from '../../context/AppContext';
 import { MT5Account } from '../../types';
@@ -82,9 +83,9 @@ export const RegisterMT5AccountModal: React.FC<RegisterMT5AccountModalProps> = (
   const [copiedToken, setCopiedToken] = useState<boolean>(false);
   const [copiedUrl, setCopiedUrl] = useState<boolean>(false);
 
-  // Filter available parent accounts for Admin child assignment dropdown only
+  // Filter available Demo parent accounts for Admin child assignment dropdown only
   const parentAccounts = isAdminCaller
-    ? mt5Accounts.filter((a) => a.accountRole === 'parent')
+    ? mt5Accounts.filter((a) => a.accountRole === 'parent' && isSupportedDemoAccountType(a.accountType))
     : [];
 
   const filteredBrokers = activeBrokers.filter((b) =>
@@ -211,10 +212,16 @@ export const RegisterMT5AccountModal: React.FC<RegisterMT5AccountModalProps> = (
       }
     }
 
+    const balValidation = parseStrictNonNegativeBalance(balance, 'Balance');
+    if (!balValidation.valid || balValidation.value === undefined) {
+      setErrorMessage(balValidation.error || 'Balance is required and must be 0 or greater.');
+      return;
+    }
+    const parsedBalance = balValidation.value;
+
     setIsSubmitting(true);
 
     try {
-      const parsedBalance = balance !== '' && !isNaN(Number(balance)) ? Number(balance) : 10000;
       const effectiveOwnerId = isAdminCaller ? selectedOwnerId || undefined : currentUser.id;
       const res = await mt5AdminService.registerMT5Account({
         accountRole,

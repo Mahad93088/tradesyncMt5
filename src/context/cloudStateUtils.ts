@@ -8,6 +8,7 @@ import type {
   PlatformNotification,
   UserRole,
 } from '../types';
+import { normalizeStoredAccountType } from '../lib/accountValidation';
 
 export function mapServerAccountToMT5Account(acc: any): MT5Account {
   return {
@@ -17,7 +18,7 @@ export function mapServerAccountToMT5Account(acc: any): MT5Account {
     accountNumber: String(acc.account_number),
     broker: acc.broker_name || 'MetaTrader 5',
     server: acc.broker_server || '',
-    accountType: acc.account_type === 'live' ? 'live' : 'demo',
+    accountType: normalizeStoredAccountType(acc.account_type),
     balance: Number(acc.balance) || 0,
     equity: Number(acc.equity) || 0,
     margin: Number(acc.margin) || 0,

@@ -11,6 +11,7 @@ import {
   Info
 } from 'lucide-react';
 import { mt5AdminService, CreateDemoAccountParams } from '../../services/mt5AdminService';
+import { parseStrictNonNegativeBalance } from '../../lib/accountValidation';
 import { useAuth } from '../../contexts/AuthContext';
 import { useApp } from '../../context/AppContext';
 
@@ -37,7 +38,7 @@ export const CreateDemoAccountModal: React.FC<CreateDemoAccountModalProps> = ({
   );
   const [brokerName, setBrokerName] = useState<string>('TradeSync Sandbox Demo Broker');
   const [brokerServer, setBrokerServer] = useState<string>('TradeSync-DemoBridge-01');
-  const [balance, setBalance] = useState<number>(defaultRole === 'parent' ? 100000 : 10000);
+  const [balance, setBalance] = useState<string | number>(defaultRole === 'parent' ? 100000 : 10000);
   const [leverage, setLeverage] = useState<number>(100);
   const [currency, setCurrency] = useState<string>('USD');
 
@@ -73,6 +74,12 @@ export const CreateDemoAccountModal: React.FC<CreateDemoAccountModalProps> = ({
       return;
     }
 
+    const balValidation = parseStrictNonNegativeBalance(balance, 'Simulated Balance');
+    if (!balValidation.valid || balValidation.value === undefined) {
+      setErrorMessage(balValidation.error || 'Simulated balance is required and must be 0 or greater.');
+      return;
+    }
+
     setIsSubmitting(true);
 
     try {
@@ -81,7 +88,7 @@ export const CreateDemoAccountModal: React.FC<CreateDemoAccountModalProps> = ({
         accountNumber: accountNumber.trim(),
         brokerName: brokerName.trim() || 'TradeSync Sandbox Demo Broker',
         brokerServer: brokerServer.trim() || 'TradeSync-DemoBridge-01',
-        balance: Number(balance) || 10000,
+        balance: balValidation.value,
         currency,
         leverage,
         userName: ownerName.trim() || (accountRole === 'parent' ? 'Demo Master Trader' : 'Demo Follower Trader'),
@@ -259,8 +266,10 @@ export const CreateDemoAccountModal: React.FC<CreateDemoAccountModalProps> = ({
                 <input
                   type="number"
                   step="any"
+                  min="0"
+                  required
                   value={balance}
-                  onChange={(e) => setBalance(parseFloat(e.target.value) || 0)}
+                  onChange={(e) => setBalance(e.target.value)}
                   className="w-full rounded-lg border border-slate-800 bg-slate-950 pl-7 pr-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-cyan-500"
                 />
               </div>
