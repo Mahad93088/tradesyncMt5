@@ -1556,28 +1556,67 @@ export function createApiApp(deps?: ApiAppDependencies) {
   const isStudentCaller = (caller: { isVerifiedAdmin: boolean; profile?: { role?: string | null } | null }): boolean =>
     !caller.isVerifiedAdmin && caller.profile?.role !== 'mentor';
 
-  const validateLotAgainstBrokerSpecs = (
-    lotValue: number,
+  type LotBrokerVerificationStatus =
+    | 'verified'
+    | 'pending_verification'
+    | 'stale_verification'
+    | 'unverified_mismatch';
+
+  interface LotValidationSummary {
+    status: LotBrokerVerificationStatus;
+    verified: boolean;
+    tradingSymbol: string | null;
+    verifiedBrokerLimits?: { minLot: number; maxLot: number; lotStep: number };
+    verifiedAt?: string;
+    warning?: string;
+  }
+
+  const inspectChildSymbolVerificationState = (
     verifiedSymbolSpecs?: Record<string, any> | null,
-    tradingSymbol?: string | null
-  ): { valid: boolean; code?: string; error?: string } => {
-    if (!verifiedSymbolSpecs || typeof verifiedSymbolSpecs !== 'object') {
-      return { valid: true };
-    }
-    const entries = Object.entries(verifiedSymbolSpecs);
-    if (entries.length === 0) return { valid: true };
-
+    tradingSymbol?: string | null,
+    symbolVerified?: boolean | null
+  ): {
+    status: LotBrokerVerificationStatus;
+    verified: boolean;
+    tradingSymbol: string | null;
+    specSymbol?: string;
+    brokerLimits?: { minLot: number; maxLot: number; lotStep: number };
+    verifiedAt?: string;
+    warning?: string;
+    mismatchError?: string;
+  } => {
     const cleanPreferred = String(tradingSymbol || '').trim();
-    let matched: [string, any] | undefined;
+    if (!verifiedSymbolSpecs || typeof verifiedSymbolSpecs !== 'object') {
+      return {
+        status: 'pending_verification',
+        verified: false,
+        tradingSymbol: cleanPreferred || null,
+        warning:
+          'EA broker symbolSpecs have not been received yet; only generic sizing bounds apply until live EA heartbeat verification.',
+      };
+    }
 
+    const entries = Object.entries(verifiedSymbolSpecs);
+    if (entries.length === 0) {
+      return {
+        status: 'pending_verification',
+        verified: false,
+        tradingSymbol: cleanPreferred || null,
+        warning:
+          'EA broker symbolSpecs are currently empty; waiting for live EA heartbeat symbolSpecs verification.',
+      };
+    }
+
+    let matched: [string, any] | undefined;
     if (cleanPreferred) {
       // Exact symbol match only when trading_symbol is configured; never fall back to another broker symbol's specs.
       matched = entries.find(([sym]) => sym.trim() === cleanPreferred);
       if (!matched) {
         return {
-          valid: false,
-          code: 'GOLD_SYMBOL_SPECS_MISSING',
-          error: `Verified EA broker symbol specifications do not match registered symbol "${cleanPreferred}". Wait for live EA heartbeat verification for "${cleanPreferred}".`,
+          status: 'unverified_mismatch',
+          verified: false,
+          tradingSymbol: cleanPreferred,
+          mismatchError: `Verified EA broker symbol specifications do not match registered symbol "${cleanPreferred}". Wait for live EA heartbeat verification for "${cleanPreferred}".`,
         };
       }
     } else {
@@ -1588,40 +1627,144 @@ export function createApiApp(deps?: ApiAppDependencies) {
         }) || entries[0];
     }
 
-    if (!matched) return { valid: true };
+    if (!matched) {
+      return {
+        status: 'pending_verification',
+        verified: false,
+        tradingSymbol: cleanPreferred || null,
+        warning: 'EA broker symbolSpecs unavailable; awaiting live EA verification.',
+      };
+    }
+
     const [specSym, specRaw] = matched;
-    if (!specRaw || typeof specRaw !== 'object') return { valid: true };
+    const limits = RiskEngine.extractValidBrokerLimits(specRaw);
+    if (!limits) {
+      if (cleanPreferred) {
+        return {
+          status: 'unverified_mismatch',
+          verified: false,
+          tradingSymbol: cleanPreferred,
+          mismatchError: `Verified EA broker symbol specifications for "${cleanPreferred}" lack valid positive minLot/maxLot/lotStep bounds.`,
+        };
+      }
+      return {
+        status: 'pending_verification',
+        verified: false,
+        tradingSymbol: null,
+        warning: `Recorded symbolSpecs for "${specSym}" lack valid bounds; awaiting live EA verification.`,
+      };
+    }
 
-    const minLot = Number(specRaw.minLot ?? specRaw.volumeMin ?? specRaw.min_lot);
-    const maxLot = Number(specRaw.maxLot ?? specRaw.volumeMax ?? specRaw.max_lot);
-    const lotStep = Number(specRaw.lotStep ?? specRaw.volumeStep ?? specRaw.lot_step);
+    const freshness = RiskEngine.isSymbolSpecFresh(specRaw);
+    if (symbolVerified === false) {
+      return {
+        status: 'pending_verification',
+        verified: false,
+        tradingSymbol: cleanPreferred || specSym,
+        specSymbol: specSym,
+        brokerLimits: limits,
+        warning: `Symbol "${cleanPreferred || specSym}" is not marked EA-verified yet; awaiting matching EA heartbeat.`,
+      };
+    }
 
-    if (Number.isFinite(minLot) && minLot > 0 && lotValue < minLot - 1e-9) {
+    if (!freshness.fresh) {
+      return {
+        status: freshness.verifiedAt ? 'stale_verification' : 'pending_verification',
+        verified: false,
+        tradingSymbol: cleanPreferred || specSym,
+        specSymbol: specSym,
+        brokerLimits: limits,
+        ...(freshness.verifiedAt ? { verifiedAt: freshness.verifiedAt } : {}),
+        warning: freshness.verifiedAt
+          ? `EA symbolSpecs verification timestamp (${freshness.verifiedAt}) is stale; live EA refresh required before execution.`
+          : 'Recorded symbolSpecs lack an EA verification timestamp; awaiting live EA heartbeat.',
+      };
+    }
+
+    return {
+      status: 'verified',
+      verified: true,
+      tradingSymbol: cleanPreferred || specSym,
+      specSymbol: specSym,
+      brokerLimits: limits,
+      verifiedAt: freshness.verifiedAt,
+    };
+  };
+
+  const validateLotAgainstBrokerSpecs = (
+    lotValue: number,
+    verifiedSymbolSpecs?: Record<string, any> | null,
+    tradingSymbol?: string | null,
+    symbolVerified?: boolean | null
+  ): {
+    valid: boolean;
+    verificationStatus: LotBrokerVerificationStatus;
+    verifiedSymbol?: string;
+    brokerLimits?: { minLot: number; maxLot: number; lotStep: number };
+    verifiedAt?: string;
+    warning?: string;
+    code?: string;
+    error?: string;
+  } => {
+    const inspection = inspectChildSymbolVerificationState(verifiedSymbolSpecs, tradingSymbol, symbolVerified);
+
+    if (inspection.status === 'unverified_mismatch') {
       return {
         valid: false,
+        verificationStatus: 'unverified_mismatch',
+        code: 'GOLD_SYMBOL_SPECS_MISSING',
+        error:
+          inspection.mismatchError ||
+          'Verified EA broker symbol specifications do not match the registered trading symbol.',
+      };
+    }
+
+    if (!inspection.brokerLimits || !inspection.specSymbol) {
+      return {
+        valid: true,
+        verificationStatus: inspection.status,
+        warning: inspection.warning,
+      };
+    }
+
+    const { minLot, maxLot, lotStep } = inspection.brokerLimits;
+    const specSym = inspection.specSymbol;
+
+    if (lotValue < minLot - 1e-9) {
+      return {
+        valid: false,
+        verificationStatus: inspection.status,
         code: 'BROKER_VOLUME_BELOW_MIN',
         error: `Fixed lot ${lotValue} is below broker minimum (${minLot}) for ${specSym}. Volume will not be silently increased.`,
       };
     }
-    if (Number.isFinite(maxLot) && maxLot > 0 && lotValue > maxLot + 1e-9) {
+    if (lotValue > maxLot + 1e-9) {
       return {
         valid: false,
+        verificationStatus: inspection.status,
         code: 'BROKER_VOLUME_ABOVE_MAX',
         error: `Fixed lot ${lotValue} exceeds broker maximum (${maxLot}) for ${specSym}.`,
       };
     }
-    if (Number.isFinite(lotStep) && lotStep > 0) {
-      const base = Number.isFinite(minLot) && minLot > 0 ? minLot : 0;
-      const steps = (lotValue - base) / lotStep;
-      if (Math.abs(steps - Math.round(steps)) > 1e-4) {
-        return {
-          valid: false,
-          code: 'BROKER_VOLUME_STEP_MISMATCH',
-          error: `Fixed lot ${lotValue} does not align with broker volume step (${lotStep}) for ${specSym}.`,
-        };
-      }
+    const base = minLot > 0 ? minLot : 0;
+    const steps = (lotValue - base) / lotStep;
+    if (Math.abs(steps - Math.round(steps)) > 1e-4) {
+      return {
+        valid: false,
+        verificationStatus: inspection.status,
+        code: 'BROKER_VOLUME_STEP_MISMATCH',
+        error: `Fixed lot ${lotValue} does not align with broker volume step (${lotStep}) for ${specSym}.`,
+      };
     }
-    return { valid: true };
+
+    return {
+      valid: true,
+      verificationStatus: inspection.status,
+      verifiedSymbol: specSym,
+      ...(inspection.verified ? { brokerLimits: inspection.brokerLimits } : {}),
+      ...(inspection.verifiedAt ? { verifiedAt: inspection.verifiedAt } : {}),
+      ...(inspection.warning ? { warning: inspection.warning } : {}),
+    };
   };
 
   const parseAndValidateAssignmentLotFields = (
@@ -1632,6 +1775,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
       enforceStudentRestrictions?: boolean;
       verifiedSymbolSpecs?: Record<string, any> | null;
       tradingSymbol?: string | null;
+      symbolVerified?: boolean | null;
     }
   ): {
     error?: string;
@@ -1639,6 +1783,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
     normalizedLotMode: 'parent_lot' | 'multiplier' | 'fixed' | 'equity_ratio' | 'risk_percent';
     dbFields: Record<string, any>;
     lotSettings: ReturnType<typeof RiskEngine.normalizeLotSettingsFromRow>;
+    lotValidation?: LotValidationSummary;
   } => {
     const enforceStudent = Boolean(options?.enforceStudentRestrictions);
     const fallbackSettings = RiskEngine.normalizeLotSettingsFromRow(existingRow);
@@ -1886,11 +2031,18 @@ export function createApiApp(deps?: ApiAppDependencies) {
       };
     }
 
+    const specInspection = inspectChildSymbolVerificationState(
+      options?.verifiedSymbolSpecs,
+      options?.tradingSymbol,
+      options?.symbolVerified
+    );
+
     if (normalizedLotMode === 'fixed') {
       const brokerSpecCheck = validateLotAgainstBrokerSpecs(
         fixed,
         options?.verifiedSymbolSpecs,
-        options?.tradingSymbol
+        options?.tradingSymbol,
+        options?.symbolVerified
       );
       if (!brokerSpecCheck.valid) {
         return {
@@ -1902,6 +2054,17 @@ export function createApiApp(deps?: ApiAppDependencies) {
         };
       }
     }
+
+    const lotValidation: LotValidationSummary = {
+      status: specInspection.status,
+      verified: specInspection.verified,
+      tradingSymbol: specInspection.tradingSymbol,
+      ...(specInspection.verified && specInspection.brokerLimits
+        ? { verifiedBrokerLimits: specInspection.brokerLimits }
+        : {}),
+      ...(specInspection.verifiedAt ? { verifiedAt: specInspection.verifiedAt } : {}),
+      ...(specInspection.warning ? { warning: specInspection.warning } : {}),
+    };
 
     const dbFields = {
       lot_mode: normalizedLotMode,
@@ -1922,6 +2085,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
       normalizedLotMode,
       dbFields,
       lotSettings: candidateLotSettings,
+      lotValidation,
     };
   };
 
@@ -2427,7 +2591,9 @@ export function createApiApp(deps?: ApiAppDependencies) {
         };
       }
 
-      if (Object.keys(normalizedSpecs).length > 0) {
+      if (entries.length === 0) {
+        telemetry.symbolSpecsExplicitlyEmpty = true;
+      } else if (Object.keys(normalizedSpecs).length > 0) {
         telemetry.verifiedSymbolSpecs = normalizedSpecs;
       }
     }
@@ -2459,6 +2625,17 @@ export function createApiApp(deps?: ApiAppDependencies) {
       );
     }
 
+    if (telemetry.symbolSpecsExplicitlyEmpty && auth.terminal.previousSymbolVerified && !auth.terminal.symbolVerified) {
+      await bridgeStore.addSyncLog(
+        {
+          eventType: 'GOLD_SYMBOL_VERIFICATION_INVALIDATED',
+          level: 'warn',
+          details: `EA heartbeat for terminal #${auth.terminal.accountNumber} explicitly sent empty symbolSpecs; cleared previous symbol verification for "${auth.terminal.tradingSymbol || 'unset'}".`,
+        },
+        dbClient
+      );
+    }
+
     if (auth.terminal.previousConnectionStatus !== 'connected') {
       await bridgeStore.addSyncLog(
         {
@@ -2479,6 +2656,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
       brokerServer: auth.terminal.brokerServer,
       tradingSymbol: auth.terminal.tradingSymbol ?? null,
       symbolVerified: Boolean(auth.terminal.symbolVerified),
+      symbolVerifiedAt: auth.terminal.symbolVerifiedAt ?? null,
       connectionStatus: 'connected',
       lastSync: auth.terminal.lastSeenAt,
       telemetry,
@@ -2796,7 +2974,10 @@ export function createApiApp(deps?: ApiAppDependencies) {
         parsedEquity = equityValidation.value;
       }
 
-      let parsedLotConfig = parseAndValidateAssignmentLotFields(role === 'child' ? lotSettings : undefined, null, 'parent_lot');
+      let parsedLotConfig = parseAndValidateAssignmentLotFields(role === 'child' ? lotSettings : undefined, null, 'parent_lot', {
+        tradingSymbol: tradingSymbol ? String(tradingSymbol).trim() : undefined,
+        symbolVerified: false,
+      });
       if (role === 'child' && parsedLotConfig.error) {
         return res.status(400).json({
           success: false,
@@ -5923,7 +6104,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
         }
         let { data: childAcc, error: cErr } = await dbClient
           .from('mt5_accounts')
-          .select('id, user_id, account_role, account_type, trading_symbol, verified_symbol_specs')
+          .select('id, user_id, account_role, account_type, trading_symbol, symbol_verified, verified_symbol_specs')
           .eq('id', String(childAccountId).trim())
           .maybeSingle();
         if (cErr && (isMissingRelationError(cErr) || isMissingRiskColumnError(cErr))) {
@@ -5951,7 +6132,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
       } else {
         let ownChildrenRes: any = await dbClient
           .from('mt5_accounts')
-          .select('id, account_type, trading_symbol, verified_symbol_specs')
+          .select('id, account_type, trading_symbol, symbol_verified, verified_symbol_specs')
           .eq('user_id', targetTraderId)
           .eq('account_role', 'child')
           .eq('account_type', 'demo')
@@ -5981,6 +6162,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
         enforceStudentRestrictions: isStudentCaller(caller),
         verifiedSymbolSpecs: resolvedChildAcc?.verified_symbol_specs,
         tradingSymbol: resolvedChildAcc?.trading_symbol,
+        symbolVerified: resolvedChildAcc?.symbol_verified,
       });
       if (parsedLotConfig.error) {
         return res.status(400).json({
@@ -6052,6 +6234,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
         success: true,
         assignment: upsertRes.assignment,
         persistedFields: upsertRes.persistedFields,
+        lotValidation: parsedLotConfig.lotValidation,
         mentorName: matchedMentor.full_name || 'Verified Mentor',
       });
     } catch (err: any) {
@@ -6414,7 +6597,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
       if (existing.child_account_id) {
         let childSpecRes: any = await dbClient
           .from('mt5_accounts')
-          .select('id, trading_symbol, verified_symbol_specs')
+          .select('id, trading_symbol, symbol_verified, verified_symbol_specs')
           .eq('id', existing.child_account_id)
           .maybeSingle();
         if (childSpecRes.error && (isMissingRelationError(childSpecRes.error) || isMissingRiskColumnError(childSpecRes.error))) {
@@ -6427,6 +6610,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
         enforceStudentRestrictions: isStudentCaller(caller),
         verifiedSymbolSpecs: childSpecAcc?.verified_symbol_specs,
         tradingSymbol: childSpecAcc?.trading_symbol,
+        symbolVerified: childSpecAcc?.symbol_verified,
       });
       if (parsedLotConfig.error) {
         await writeAuditLog(dbClient, {
@@ -6512,6 +6696,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
         assignment: updated,
         persistedFields,
         unpersistedSchemaFields,
+        lotValidation: parsedLotConfig.lotValidation,
       });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err.message || 'Failed to update lot settings' });
@@ -6762,12 +6947,25 @@ export function createApiApp(deps?: ApiAppDependencies) {
       }
 
       // 1. Verify mentor & trader profiles + parent & child MT5 accounts from authoritative DB
-      const [mentorProfRes, traderProfRes, parentAccRes, childAccRes] = await Promise.all([
+      const [mentorProfRes, traderProfRes, parentAccRes, initialChildAccRes] = await Promise.all([
         dbClient.from('profiles').select('id, email, full_name, role, status').eq('id', cleanMentorId).maybeSingle(),
         dbClient.from('profiles').select('id, email, full_name, role, status').eq('id', cleanTraderId).maybeSingle(),
         dbClient.from('mt5_accounts').select('id, user_id, account_role, account_type, account_number').eq('id', cleanParentAccId).maybeSingle(),
-        dbClient.from('mt5_accounts').select('id, user_id, account_role, account_type, account_number').eq('id', cleanChildAccId).maybeSingle(),
+        dbClient
+          .from('mt5_accounts')
+          .select('id, user_id, account_role, account_type, account_number, trading_symbol, symbol_verified, verified_symbol_specs')
+          .eq('id', cleanChildAccId)
+          .maybeSingle(),
       ]);
+
+      let childAccRes = initialChildAccRes as any;
+      if (childAccRes.error && (isMissingRelationError(childAccRes.error) || isMissingRiskColumnError(childAccRes.error))) {
+        childAccRes = await dbClient
+          .from('mt5_accounts')
+          .select('id, user_id, account_role, account_type, account_number')
+          .eq('id', cleanChildAccId)
+          .maybeSingle();
+      }
 
       if (mentorProfRes.error) return res.status(500).json({ success: false, error: mentorProfRes.error.message });
       if (traderProfRes.error) return res.status(500).json({ success: false, error: traderProfRes.error.message });
@@ -6886,8 +7084,12 @@ export function createApiApp(deps?: ApiAppDependencies) {
         });
       }
 
-      // 2. Validate and normalize full lot & risk configuration
-      const parsedLotConfig = parseAndValidateAssignmentLotFields(lotSettings, null, 'multiplier');
+      // 2. Validate and normalize full lot & risk configuration against verified EA broker specs when present
+      const parsedLotConfig = parseAndValidateAssignmentLotFields(lotSettings, null, 'multiplier', {
+        verifiedSymbolSpecs: (childAcc as any).verified_symbol_specs,
+        tradingSymbol: (childAcc as any).trading_symbol,
+        symbolVerified: (childAcc as any).symbol_verified,
+      });
       if (parsedLotConfig.error) {
         return res.status(400).json({
           success: false,
@@ -7011,6 +7213,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
         assignmentId: persistedAssignment?.id,
         assignment: persistedAssignment,
         persistedFields: upsertRes.persistedFields,
+        lotValidation: parsedLotConfig.lotValidation,
       });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err.message || 'Failed to assign MT5 accounts' });

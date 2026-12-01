@@ -2,7 +2,7 @@ import assert from 'node:assert';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { createApiApp } from '../src/server/apiApp.js';
-import { RiskEngine } from '../src/server/riskEngine.js';
+import { RiskEngine, SYMBOL_VERIFICATION_FRESHNESS_MS } from '../src/server/riskEngine.js';
 import { BridgeStore } from '../src/server/bridgeStore.js';
 
 interface DbState {
@@ -265,7 +265,7 @@ async function runTests() {
     assert.strictEqual(RiskEngine.isGoldSymbol(sym), false, `Expected non-Gold symbol "${sym}" to be rejected`);
   }
 
-  const validSpec = { minLot: 0.01, maxLot: 50, lotStep: 0.01 };
+  const validSpec = { minLot: 0.01, maxLot: 50, lotStep: 0.01, verifiedAt: new Date().toISOString() };
   assert.strictEqual(
     RiskEngine.resolveGoldChildSymbol({
       parentSymbol: 'GOLD',
@@ -274,6 +274,33 @@ async function runTests() {
       childVerifiedSymbolSpecs: { 'XAUUSD.a': validSpec },
     }).childSymbol,
     'XAUUSD.a'
+  );
+  assert.strictEqual(
+    RiskEngine.resolveGoldChildSymbol({
+      parentSymbol: 'GOLD',
+      childTradingSymbol: 'XAUUSD.a',
+      childSymbolVerified: true,
+      childVerifiedSymbolSpecs: { 'XAUUSD.a': { minLot: 0.01, maxLot: 50, lotStep: 0.01 } },
+    }).code,
+    'STALE_GOLD_SYMBOL_VERIFICATION',
+    'Missing verifiedAt must reject safely'
+  );
+  assert.strictEqual(
+    RiskEngine.resolveGoldChildSymbol({
+      parentSymbol: 'GOLD',
+      childTradingSymbol: 'XAUUSD.a',
+      childSymbolVerified: true,
+      childVerifiedSymbolSpecs: {
+        'XAUUSD.a': {
+          minLot: 0.01,
+          maxLot: 50,
+          lotStep: 0.01,
+          verifiedAt: new Date(Date.now() - SYMBOL_VERIFICATION_FRESHNESS_MS - 15_000).toISOString(),
+        },
+      },
+    }).code,
+    'STALE_GOLD_SYMBOL_VERIFICATION',
+    'Expired verifiedAt must reject safely'
   );
   assert.strictEqual(
     RiskEngine.resolveGoldChildSymbol({
@@ -465,7 +492,7 @@ async function runTests() {
         trading_symbol: 'XAUUSD.a',
         symbol_verified: true,
         verified_symbol_specs: {
-          'XAUUSD.a': { minLot: 0.01, maxLot: 50, lotStep: 0.01 },
+          'XAUUSD.a': { minLot: 0.01, maxLot: 50, lotStep: 0.01, verifiedAt: nowIso },
         },
         balance: 10000,
         equity: 10000,
@@ -990,6 +1017,243 @@ async function runTests() {
     assert.strictEqual(crossAssetOpen.json.childInstructionsQueued, 0);
     assert.ok(state.bridge_sync_logs.some((l) => l.event_type === 'GOLD_SYMBOL_MISMATCH' && l.ticket === '920002'));
     console.log('[PASS] 6. Reverse Exness (XAUUSDm) -> XM (GOLD) copy & cross-asset mismatch rejection verified.');
+
+    // -------------------------------------------------------------------------
+    // 9. Edge-Case Fix 1: Omitted symbolSpecs vs Explicit Empty symbolSpecs: {}
+    // -------------------------------------------------------------------------
+    // 9a. Unrelated heartbeat omitting symbolSpecs MUST NOT invalidate verification
+    const omittedSpecsHb = await httpJson(baseUrl, 'POST', '/api/v1/bridge/heartbeat', {
+      headers: { 'X-Terminal-Token': xmChildToken },
+      body: { tradeMode: 'DEMO', balance: 10050, equity: 10050, pingMs: 10 },
+    });
+    assert.strictEqual(omittedSpecsHb.status, 200);
+    assert.strictEqual(omittedSpecsHb.json.symbolVerified, true);
+    assert.strictEqual(state.mt5_accounts.find((a) => a.id === xmChildAccId)?.symbol_verified, true);
+    assert.ok(state.mt5_accounts.find((a) => a.id === xmChildAccId)?.verified_symbol_specs?.GOLD);
+
+    // 9b. Explicit empty symbolSpecs: {} MUST clear symbol_verified & verified_symbol_specs and log event
+    state.bridge_sync_logs = [];
+    const emptySpecsHb = await httpJson(baseUrl, 'POST', '/api/v1/bridge/heartbeat', {
+      headers: { 'X-Terminal-Token': xmChildToken },
+      body: { tradeMode: 'DEMO', balance: 10050, equity: 10050, pingMs: 10, symbolSpecs: {} },
+    });
+    assert.strictEqual(emptySpecsHb.status, 200);
+    assert.strictEqual(emptySpecsHb.json.symbolVerified, false);
+    assert.strictEqual(emptySpecsHb.json.symbolVerifiedAt, null);
+    assert.strictEqual(state.mt5_accounts.find((a) => a.id === xmChildAccId)?.symbol_verified, false);
+    assert.strictEqual(state.mt5_accounts.find((a) => a.id === xmChildAccId)?.verified_symbol_specs, null);
+    assert.ok(
+      state.bridge_sync_logs.some((l) => l.event_type === 'GOLD_SYMBOL_VERIFICATION_INVALIDATED'),
+      'Expected GOLD_SYMBOL_VERIFICATION_INVALIDATED sync log when empty symbolSpecs clears prior verification'
+    );
+
+    const afterEmptyOpen = await httpJson(baseUrl, 'POST', '/api/v1/bridge/events/trade-open', {
+      headers: { 'X-Terminal-Token': parentExnessToken },
+      body: { ticket: '920003', symbol: 'XAUUSDm', type: 'BUY', lots: 0.2, openPrice: 2732.0 },
+    });
+    assert.strictEqual(afterEmptyOpen.status, 200);
+    assert.strictEqual(afterEmptyOpen.json.childInstructionsQueued, 0);
+    assert.ok(state.bridge_sync_logs.some((l) => l.event_type === 'UNVERIFIED_GOLD_SYMBOL' && l.ticket === '920003'));
+
+    // Restore XM child verification via fresh EA heartbeat
+    const restoreXmHb = await httpJson(baseUrl, 'POST', '/api/v1/bridge/heartbeat', {
+      headers: { 'X-Terminal-Token': xmChildToken },
+      body: {
+        tradeMode: 'DEMO',
+        balance: 10050,
+        equity: 10050,
+        symbolSpecs: { GOLD: { minLot: 0.01, maxLot: 100, lotStep: 0.01 } },
+      },
+    });
+    assert.strictEqual(restoreXmHb.status, 200);
+    assert.strictEqual(restoreXmHb.json.symbolVerified, true);
+    assert.ok(restoreXmHb.json.symbolVerifiedAt);
+    console.log('[PASS] 7. Empty symbolSpecs invalidation vs omitted-field preservation verified.');
+
+    // -------------------------------------------------------------------------
+    // 10. Edge-Case Fix 2: Independent Symbol Verification Freshness
+    //     Fresh balance_verified_at MUST NOT mask stale symbolSpecs.verifiedAt!
+    // -------------------------------------------------------------------------
+    const staleSpecIso = new Date(Date.now() - SYMBOL_VERIFICATION_FRESHNESS_MS - 30_000).toISOString();
+    const xmAccRow = state.mt5_accounts.find((a) => a.id === xmChildAccId)!;
+    xmAccRow.balance_verified_at = new Date().toISOString();
+    xmAccRow.verified_symbol_specs = {
+      GOLD: { minLot: 0.01, maxLot: 100, lotStep: 0.01, verifiedAt: staleSpecIso },
+    };
+
+    // Omitted-symbolSpecs heartbeat while Gold verifiedAt is stale reports symbolVerified=false
+    const staleHbCheck = await httpJson(baseUrl, 'POST', '/api/v1/bridge/heartbeat', {
+      headers: { 'X-Terminal-Token': xmChildToken },
+      body: { tradeMode: 'DEMO', balance: 10050, equity: 10050 },
+    });
+    assert.strictEqual(staleHbCheck.status, 200);
+    assert.strictEqual(staleHbCheck.json.symbolVerified, false);
+
+    // OPEN, MODIFY, Partial CLOSE, and Full CLOSE must all reject stale symbol verification with STALE_GOLD_SYMBOL_VERIFICATION
+    state.bridge_sync_logs = [];
+    const staleOpen = await httpJson(baseUrl, 'POST', '/api/v1/bridge/events/trade-open', {
+      headers: { 'X-Terminal-Token': parentExnessToken },
+      body: { ticket: '920004', symbol: 'XAUUSDm', type: 'BUY', lots: 0.2, openPrice: 2733.0 },
+    });
+    assert.strictEqual(staleOpen.status, 200);
+    assert.strictEqual(staleOpen.json.childInstructionsQueued, 0);
+    assert.ok(
+      state.bridge_sync_logs.some((l) => l.event_type === 'STALE_GOLD_SYMBOL_VERIFICATION' && l.ticket === '920004')
+    );
+
+    const staleMod = await httpJson(baseUrl, 'POST', '/api/v1/bridge/events/trade-modify', {
+      headers: { 'X-Terminal-Token': parentExnessToken },
+      body: { ticket: '920001', sl: 2740.0, tp: 2710.0 },
+    });
+    assert.strictEqual(staleMod.status, 200);
+    assert.strictEqual(staleMod.json.modifiedCount, 0);
+    assert.strictEqual(staleMod.json.rejectedChildren.length, 1);
+
+    const stalePartial = await httpJson(baseUrl, 'POST', '/api/v1/bridge/events/trade-close', {
+      headers: { 'X-Terminal-Token': parentExnessToken },
+      body: { ticket: '920001', closeType: 'PARTIAL', closedLots: 0.05, remainingLots: 0.15, totalLots: 0.2 },
+    });
+    assert.strictEqual(stalePartial.status, 200);
+    assert.strictEqual(stalePartial.json.closeInstructionsQueued, 0);
+    assert.strictEqual(stalePartial.json.rejectedChildren.length, 1);
+
+    const staleFull = await httpJson(baseUrl, 'POST', '/api/v1/bridge/events/trade-close', {
+      headers: { 'X-Terminal-Token': parentExnessToken },
+      body: { ticket: '920001', closeType: 'FULL', closePrice: 2720.0 },
+    });
+    assert.strictEqual(staleFull.status, 200);
+    assert.strictEqual(staleFull.json.closeInstructionsQueued, 0);
+    assert.strictEqual(staleFull.json.rejectedChildren.length, 1);
+    assert.ok(
+      state.bridge_sync_logs.filter((l) => l.event_type === 'STALE_GOLD_SYMBOL_VERIFICATION' && l.ticket === '920001').length >= 3
+    );
+    console.log('[PASS] 8. Independent symbol verification freshness enforced across OPEN/MODIFY/CLOSE and heartbeat.');
+
+    // -------------------------------------------------------------------------
+    // 11. Edge-Case Fix 3: Fixed-Lot Pre-Validation Pending vs Verified Distinction
+    // -------------------------------------------------------------------------
+    // 11a. Unconnected child without EA specs (pending_verification): safe setup allowed, NEVER marked verified
+    const unconnReg = await httpJson(baseUrl, 'POST', '/api/v1/bridge/accounts/register', {
+      headers: { Authorization: 'Bearer jwt-stu-pep' },
+      body: {
+        accountRole: 'child',
+        accountType: 'demo',
+        accountNumber: '609055',
+        brokerId: pepBrokerId,
+        brokerName: 'Pepperstone',
+        brokerServer: 'Pepperstone-Demo02',
+        tradingSymbol: 'XAUUSD.p',
+        balance: 5000,
+      },
+    });
+    assert.strictEqual(unconnReg.status, 200);
+    const unconnPepId = unconnReg.json.account.id;
+    const unconnPepToken = unconnReg.json.terminalToken;
+
+    const pendingAdminAssign = await httpJson(baseUrl, 'POST', '/api/v1/admin/assignments', {
+      headers: { Authorization: 'Bearer jwt-admin' },
+      body: {
+        mentorId,
+        traderId: studentPepId,
+        parentAccountId: parentXmAccId,
+        childAccountId: unconnPepId,
+        replaceExisting: true,
+        lotSettings: { copyMode: 'fixed', fixedLot: 0.25 },
+      },
+    });
+    assert.strictEqual(pendingAdminAssign.status, 200, 'Safe pre-EA assignment setup must not be blocked');
+    assert.strictEqual(pendingAdminAssign.json.lotValidation?.status, 'pending_verification');
+    assert.strictEqual(pendingAdminAssign.json.lotValidation?.verified, false);
+    assert.strictEqual(pendingAdminAssign.json.lotValidation?.verifiedBrokerLimits, undefined);
+
+    // 11b. Student lot-settings check while pending verification also reports pending_verification (verified=false)
+    const unconnAssignId = pendingAdminAssign.json.assignmentId;
+    const pendingStudentLot = await httpJson(baseUrl, 'POST', `/api/v1/bridge/assignments/${unconnAssignId}/lot-settings`, {
+      headers: { Authorization: 'Bearer jwt-stu-pep' },
+      body: { copyMode: 'fixed', fixedLot: 0.25 },
+    });
+    assert.strictEqual(pendingStudentLot.status, 200);
+    assert.strictEqual(pendingStudentLot.json.lotValidation?.status, 'pending_verification');
+    assert.strictEqual(pendingStudentLot.json.lotValidation?.verified, false);
+    assert.strictEqual(pendingStudentLot.json.lotValidation?.verifiedBrokerLimits, undefined);
+
+    // 11c. Once EA sends XAUUSD.p specs (minLot=0.1, step=0.1), BOTH Admin & Student validation enforce broker limits
+    const pepFreshHb = await httpJson(baseUrl, 'POST', '/api/v1/bridge/heartbeat', {
+      headers: { 'X-Terminal-Token': unconnPepToken },
+      body: {
+        tradeMode: 'DEMO',
+        balance: 5000,
+        equity: 5000,
+        symbolSpecs: { 'XAUUSD.p': { minLot: 0.1, maxLot: 20, lotStep: 0.1 } },
+      },
+    });
+    assert.strictEqual(pepFreshHb.status, 200);
+    assert.strictEqual(pepFreshHb.json.symbolVerified, true);
+
+    const adminBelowMin = await httpJson(baseUrl, 'POST', '/api/v1/admin/assignments', {
+      headers: { Authorization: 'Bearer jwt-admin' },
+      body: {
+        mentorId,
+        traderId: studentPepId,
+        parentAccountId: parentXmAccId,
+        childAccountId: unconnPepId,
+        replaceExisting: true,
+        lotSettings: { copyMode: 'fixed', fixedLot: 0.05 },
+      },
+    });
+    assert.strictEqual(adminBelowMin.status, 400);
+    assert.strictEqual(adminBelowMin.json.code, 'BROKER_VOLUME_BELOW_MIN');
+
+    const adminStepMismatch = await httpJson(baseUrl, 'POST', '/api/v1/admin/assignments', {
+      headers: { Authorization: 'Bearer jwt-admin' },
+      body: {
+        mentorId,
+        traderId: studentPepId,
+        parentAccountId: parentXmAccId,
+        childAccountId: unconnPepId,
+        replaceExisting: true,
+        lotSettings: { copyMode: 'fixed', fixedLot: 0.25 },
+      },
+    });
+    assert.strictEqual(adminStepMismatch.status, 400);
+    assert.strictEqual(adminStepMismatch.json.code, 'BROKER_VOLUME_STEP_MISMATCH');
+
+    const adminValidFixed = await httpJson(baseUrl, 'POST', '/api/v1/admin/assignments', {
+      headers: { Authorization: 'Bearer jwt-admin' },
+      body: {
+        mentorId,
+        traderId: studentPepId,
+        parentAccountId: parentXmAccId,
+        childAccountId: unconnPepId,
+        replaceExisting: true,
+        lotSettings: { copyMode: 'fixed', fixedLot: 0.2 },
+      },
+    });
+    assert.strictEqual(adminValidFixed.status, 200);
+    assert.strictEqual(adminValidFixed.json.lotValidation?.status, 'verified');
+    assert.strictEqual(adminValidFixed.json.lotValidation?.verified, true);
+    assert.deepStrictEqual(adminValidFixed.json.lotValidation?.verifiedBrokerLimits, {
+      minLot: 0.1,
+      maxLot: 20,
+      lotStep: 0.1,
+    });
+
+    // Student lot-settings after EA verification also enforces & confirms verified limits
+    const studentStepBad = await httpJson(baseUrl, 'POST', `/api/v1/bridge/assignments/${unconnAssignId}/lot-settings`, {
+      headers: { Authorization: 'Bearer jwt-stu-pep' },
+      body: { copyMode: 'fixed', fixedLot: 0.25 },
+    });
+    assert.strictEqual(studentStepBad.status, 400);
+    assert.strictEqual(studentStepBad.json.code, 'BROKER_VOLUME_STEP_MISMATCH');
+
+    const studentVerifiedOk = await httpJson(baseUrl, 'POST', `/api/v1/bridge/assignments/${unconnAssignId}/lot-settings`, {
+      headers: { Authorization: 'Bearer jwt-stu-pep' },
+      body: { copyMode: 'fixed', fixedLot: 0.3 },
+    });
+    assert.strictEqual(studentVerifiedOk.status, 200);
+    assert.strictEqual(studentVerifiedOk.json.lotValidation?.status, 'verified');
+    assert.strictEqual(studentVerifiedOk.json.lotValidation?.verified, true);
+    console.log('[PASS] 9. Fixed-lot pending vs verified pre-validation enforced on student & admin routes.');
 
     console.log('\nALL CROSS-BROKER GOLD SYMBOL RESOLUTION TESTS PASSED.');
   } finally {

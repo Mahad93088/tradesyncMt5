@@ -24,6 +24,8 @@ export interface LotCalculationResult {
   reason?: string;
 }
 
+export const SYMBOL_VERIFICATION_FRESHNESS_MS = 90_000;
+
 export interface GoldSymbolResolutionInput {
   parentSymbol?: string | null;
   childTradingSymbol?: string | null;
@@ -32,6 +34,8 @@ export interface GoldSymbolResolutionInput {
   symbolPrefix?: string | null;
   symbolSuffix?: string | null;
   mappingSymbol?: string | null;
+  nowMs?: number;
+  maxVerificationAgeMs?: number;
 }
 
 export interface GoldSymbolResolutionResult {
@@ -42,11 +46,13 @@ export interface GoldSymbolResolutionResult {
     maxLot: number;
     lotStep: number;
   };
+  verifiedAt?: string;
   code?:
     | 'UNSUPPORTED_GOLD_SYMBOL'
     | 'GOLD_SYMBOL_MISMATCH'
     | 'GOLD_CHILD_SYMBOL_UNCONFIGURED'
     | 'UNVERIFIED_GOLD_SYMBOL'
+    | 'STALE_GOLD_SYMBOL_VERIFICATION'
     | 'GOLD_SYMBOL_SPECS_MISSING'
     | 'GOLD_SYMBOL_AFFIX_MISMATCH'
     | 'GOLD_MAPPING_SYMBOL_MISMATCH';
@@ -128,6 +134,36 @@ export class RiskEngine {
     }
 
     return { minLot, maxLot, lotStep };
+  }
+
+  /**
+   * Verify independent freshness of an EA symbolSpecs entry using its own verifiedAt timestamp.
+   */
+  public static isSymbolSpecFresh(
+    specRaw: unknown,
+    nowMs: number = Date.now(),
+    maxAgeMs: number = SYMBOL_VERIFICATION_FRESHNESS_MS
+  ): { fresh: boolean; verifiedAt?: string; ageMs?: number } {
+    if (!specRaw || typeof specRaw !== 'object') {
+      return { fresh: false };
+    }
+    const raw = specRaw as Record<string, any>;
+    const verifiedAtRaw = typeof raw.verifiedAt === 'string' ? raw.verifiedAt.trim() : '';
+    if (!verifiedAtRaw) {
+      return { fresh: false };
+    }
+    const verifiedAtMs = Date.parse(verifiedAtRaw);
+    if (!Number.isFinite(verifiedAtMs)) {
+      return { fresh: false, verifiedAt: verifiedAtRaw };
+    }
+    const refNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+    const effectiveMaxAge =
+      Number.isFinite(maxAgeMs) && maxAgeMs > 0 ? maxAgeMs : SYMBOL_VERIFICATION_FRESHNESS_MS;
+    const ageMs = refNow - verifiedAtMs;
+    if (ageMs > effectiveMaxAge) {
+      return { fresh: false, verifiedAt: verifiedAtRaw, ageMs };
+    }
+    return { fresh: true, verifiedAt: verifiedAtRaw, ageMs: Math.max(0, ageMs) };
   }
 
   /**
@@ -214,6 +250,22 @@ export class RiskEngine {
       };
     }
 
+    const maxAgeMs =
+      typeof input.maxVerificationAgeMs === 'number' &&
+      Number.isFinite(input.maxVerificationAgeMs) &&
+      input.maxVerificationAgeMs > 0
+        ? input.maxVerificationAgeMs
+        : SYMBOL_VERIFICATION_FRESHNESS_MS;
+    const freshness = this.isSymbolSpecFresh(specsMap[childRegSym], input.nowMs, maxAgeMs);
+    if (!freshness.fresh) {
+      return {
+        valid: false,
+        childSymbol: '',
+        code: 'STALE_GOLD_SYMBOL_VERIFICATION',
+        reason: `Child symbol "${childRegSym}" EA symbolSpecs verification timestamp (${freshness.verifiedAt || 'missing'}) is missing or expired beyond ${Math.round(maxAgeMs / 1000)}s.`,
+      };
+    }
+
     const prefix = input.symbolPrefix ? String(input.symbolPrefix).trim() : '';
     const suffix = input.symbolSuffix ? String(input.symbolSuffix).trim() : '';
     if (prefix !== '' || suffix !== '') {
@@ -232,6 +284,7 @@ export class RiskEngine {
       valid: true,
       childSymbol: childRegSym,
       brokerLimits,
+      verifiedAt: freshness.verifiedAt,
     };
   }
 

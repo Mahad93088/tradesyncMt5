@@ -30,6 +30,8 @@ export interface RegisteredTerminal {
   brokerName: string;
   tradingSymbol?: string | null;
   symbolVerified?: boolean;
+  previousSymbolVerified?: boolean;
+  symbolVerifiedAt?: string | null;
   lastSeenAt: string;
   pingMs: number;
   status: 'connected' | 'disconnected';
@@ -45,6 +47,7 @@ export interface TerminalHeartbeatTelemetry {
   pingMs?: number;
   autoTradingEnabled?: boolean;
   verifiedSymbolSpecs?: Record<string, VerifiedSymbolSpec>;
+  symbolSpecsExplicitlyEmpty?: boolean;
 }
 
 export interface AuthenticateTerminalOptions {
@@ -306,28 +309,36 @@ export class BridgeStore {
             if (typeof telemetry.autoTradingEnabled === 'boolean') {
               telemetryFields.auto_trading_enabled = telemetry.autoTradingEnabled;
             }
-            if (telemetry.verifiedSymbolSpecs && Object.keys(telemetry.verifiedSymbolSpecs).length > 0) {
-              const existingSpecs =
-                (acc as any).verified_symbol_specs && typeof (acc as any).verified_symbol_specs === 'object'
-                  ? { ...(acc as any).verified_symbol_specs }
-                  : {};
-              for (const [sym, spec] of Object.entries(telemetry.verifiedSymbolSpecs)) {
-                existingSpecs[sym] = {
-                  ...spec,
-                  verifiedAt: spec.verifiedAt || nowIso,
-                };
-              }
-              verifiedTelemetryFields.verified_symbol_specs = existingSpecs;
+            if (telemetry.symbolSpecsExplicitlyEmpty) {
+              verifiedTelemetryFields.verified_symbol_specs = null;
+              verifiedTelemetryFields.symbol_verified = false;
+            } else if (telemetry.verifiedSymbolSpecs) {
+              if (Object.keys(telemetry.verifiedSymbolSpecs).length === 0) {
+                verifiedTelemetryFields.verified_symbol_specs = null;
+                verifiedTelemetryFields.symbol_verified = false;
+              } else {
+                const existingSpecs =
+                  (acc as any).verified_symbol_specs && typeof (acc as any).verified_symbol_specs === 'object'
+                    ? { ...(acc as any).verified_symbol_specs }
+                    : {};
+                for (const [sym, spec] of Object.entries(telemetry.verifiedSymbolSpecs)) {
+                  existingSpecs[sym] = {
+                    ...spec,
+                    verifiedAt: nowIso,
+                  };
+                }
+                verifiedTelemetryFields.verified_symbol_specs = existingSpecs;
 
-              // Only mark symbol_verified = true when the EA heartbeat itself reports valid broker
-              // symbolSpecs for the exact registered trading_symbol. Never infer or mark verified without EA proof.
-              const registeredSym = typeof (acc as any).trading_symbol === 'string' ? (acc as any).trading_symbol.trim() : '';
-              const hasExactEaSpec = Boolean(
-                registeredSym &&
-                  Object.prototype.hasOwnProperty.call(telemetry.verifiedSymbolSpecs, registeredSym) &&
-                  RiskEngine.extractValidBrokerLimits(telemetry.verifiedSymbolSpecs[registeredSym])
-              );
-              verifiedTelemetryFields.symbol_verified = hasExactEaSpec;
+                // Only mark symbol_verified = true when the EA heartbeat itself reports valid broker
+                // symbolSpecs for the exact registered trading_symbol. Never infer or mark verified without EA proof.
+                const registeredSym = typeof (acc as any).trading_symbol === 'string' ? (acc as any).trading_symbol.trim() : '';
+                const hasExactEaSpec = Boolean(
+                  registeredSym &&
+                    Object.prototype.hasOwnProperty.call(telemetry.verifiedSymbolSpecs, registeredSym) &&
+                    RiskEngine.extractValidBrokerLimits(telemetry.verifiedSymbolSpecs[registeredSym])
+                );
+                verifiedTelemetryFields.symbol_verified = hasExactEaSpec;
+              }
             }
           }
 
@@ -376,6 +387,23 @@ export class BridgeStore {
             }
           }
 
+          const registeredSym = typeof (acc as any).trading_symbol === 'string' ? (acc as any).trading_symbol.trim() : '';
+          const effectiveSpecs =
+            Object.prototype.hasOwnProperty.call(verifiedTelemetryFields, 'verified_symbol_specs')
+              ? verifiedTelemetryFields.verified_symbol_specs
+              : (acc as any).verified_symbol_specs;
+          const activeSpec =
+            effectiveSpecs && typeof effectiveSpecs === 'object' && registeredSym
+              ? effectiveSpecs[registeredSym]
+              : undefined;
+          const specVerifiedAt =
+            activeSpec && typeof activeSpec.verifiedAt === 'string' ? activeSpec.verifiedAt : null;
+          const effectiveSymbolVerified =
+            typeof verifiedTelemetryFields.symbol_verified === 'boolean'
+              ? verifiedTelemetryFields.symbol_verified
+              : Boolean((acc as any).symbol_verified) &&
+                (!RiskEngine.isGoldSymbol(registeredSym) || RiskEngine.isSymbolSpecFresh(activeSpec, nowMs).fresh);
+
           const registered: RegisteredTerminal = {
             tokenHash: hash,
             rawTokenPrefix: token.substring(0, 12) + '...',
@@ -386,10 +414,9 @@ export class BridgeStore {
             brokerServer: acc.broker_server,
             brokerName: acc.broker_name || 'MetaTrader 5',
             tradingSymbol: (acc as any).trading_symbol ?? null,
-            symbolVerified:
-              typeof verifiedTelemetryFields.symbol_verified === 'boolean'
-                ? verifiedTelemetryFields.symbol_verified
-                : Boolean((acc as any).symbol_verified),
+            symbolVerified: effectiveSymbolVerified,
+            previousSymbolVerified: Boolean((acc as any).symbol_verified),
+            symbolVerifiedAt: effectiveSymbolVerified ? specVerifiedAt : null,
             lastSeenAt: nowIso,
             pingMs: typeof telemetryFields.ping_ms === 'number' ? telemetryFields.ping_ms : (Number(acc.ping_ms) || 12),
             status: 'connected',
