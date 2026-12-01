@@ -352,6 +352,7 @@ async function runTests() {
         broker_name: 'XM Global',
         account_role: 'child',
         account_type: 'demo',
+        trading_symbol: 'XAUUSD',
         balance: 10000,
         equity: 10000,
         margin: 0,
@@ -670,7 +671,12 @@ async function runTests() {
         'X-Terminal-Token': rotatedChildToken,
         'X-Account-Number': '6001001',
       },
-      body: JSON.stringify({ balance: 10200, equity: 10200, pingMs: 19 }),
+      body: JSON.stringify({
+        balance: 10200,
+        equity: 10200,
+        pingMs: 19,
+        symbolSpecs: { XAUUSD: { minLot: 0.01, maxLot: 100, lotStep: 0.01 } },
+      }),
     });
     assert.strictEqual(hbChildRes.status, 200);
     assert.strictEqual(state.mt5_accounts.find((a) => a.id === demoChildAccId)?.connection_status, 'connected');

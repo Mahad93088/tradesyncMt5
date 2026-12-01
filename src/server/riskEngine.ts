@@ -2,6 +2,7 @@ import { LotSettings } from '../types';
 
 export interface LotCalculationInput {
   parentSymbol: string;
+  resolvedChildSymbol?: string;
   parentLots: number;
   orderType?: string;
   parentEquity?: number;
@@ -20,6 +21,35 @@ export interface LotCalculationResult {
   valid: boolean;
   childLots: number;
   childSymbol: string;
+  reason?: string;
+}
+
+export interface GoldSymbolResolutionInput {
+  parentSymbol?: string | null;
+  childTradingSymbol?: string | null;
+  childSymbolVerified?: boolean | null;
+  childVerifiedSymbolSpecs?: Record<string, any> | null;
+  symbolPrefix?: string | null;
+  symbolSuffix?: string | null;
+  mappingSymbol?: string | null;
+}
+
+export interface GoldSymbolResolutionResult {
+  valid: boolean;
+  childSymbol: string;
+  brokerLimits?: {
+    minLot: number;
+    maxLot: number;
+    lotStep: number;
+  };
+  code?:
+    | 'UNSUPPORTED_GOLD_SYMBOL'
+    | 'GOLD_SYMBOL_MISMATCH'
+    | 'GOLD_CHILD_SYMBOL_UNCONFIGURED'
+    | 'UNVERIFIED_GOLD_SYMBOL'
+    | 'GOLD_SYMBOL_SPECS_MISSING'
+    | 'GOLD_SYMBOL_AFFIX_MISMATCH'
+    | 'GOLD_MAPPING_SYMBOL_MISMATCH';
   reason?: string;
 }
 
@@ -58,6 +88,151 @@ export class RiskEngine {
       clean = `${clean}${s}`;
     }
     return clean;
+  }
+
+  /**
+   * Identify supported USD Gold spot symbols (e.g. GOLD, XAUUSD, XAUUSD.a, XAUUSD.p, XAUUSDm, GOLDm, GOLD.pro).
+   * Rejects non-USD crosses (XAUEUR, XAUGBP), other metals (XAGUSD), FX pairs, and whitespace-containing names.
+   */
+  public static isGoldSymbol(symbol?: string | null): boolean {
+    const raw = typeof symbol === 'string' ? symbol : String(symbol || '');
+    if (!raw || /[\s\r\n\t]/.test(raw)) return false;
+
+    return (
+      /^(?:[a-z]{1,2}[._-]?)?XAUUSD(?:[._-]?[a-z0-9#+]{1,8})?$/i.test(raw) ||
+      /^(?:[a-z]{1,2}[._-]?)?GOLD(?:[._-][a-z0-9#+]{1,8}|[mipca#+\d]{1,2}|micro|mini|pro|std|ecn)?$/i.test(raw)
+    );
+  }
+
+  /**
+   * Extract valid broker lot limits from raw EA symbolSpecs telemetry entry.
+   */
+  public static extractValidBrokerLimits(
+    specRaw: unknown
+  ): { minLot: number; maxLot: number; lotStep: number } | undefined {
+    if (!specRaw || typeof specRaw !== 'object') return undefined;
+    const raw = specRaw as Record<string, any>;
+    const minLot = Number(raw.minLot ?? raw.volumeMin ?? raw.min_lot);
+    const maxLot = Number(raw.maxLot ?? raw.volumeMax ?? raw.max_lot);
+    const lotStep = Number(raw.lotStep ?? raw.volumeStep ?? raw.lot_step);
+
+    if (
+      !Number.isFinite(minLot) ||
+      minLot <= 0 ||
+      !Number.isFinite(maxLot) ||
+      maxLot < minLot ||
+      !Number.isFinite(lotStep) ||
+      lotStep <= 0
+    ) {
+      return undefined;
+    }
+
+    return { minLot, maxLot, lotStep };
+  }
+
+  /**
+   * Resolve and strictly verify a child terminal's Gold trading symbol against:
+   *  1) Valid USD Gold asset family for both parent/source and child trading_symbol
+   *  2) Live EA verification flag (childSymbolVerified === true)
+   *  3) Exact key match inside EA-reported verified_symbol_specs with valid positive bounds
+   *  4) Any non-empty Admin/Mentor prefix/suffix (must never bypass EA verification)
+   *  5) Persisted trade mapping symbol on CLOSE/MODIFY (three-way exact agreement)
+   */
+  public static resolveGoldChildSymbol(input: GoldSymbolResolutionInput): GoldSymbolResolutionResult {
+    const parentSym = String(input.parentSymbol || '').trim();
+    const childRegSym = String(input.childTradingSymbol || '').trim();
+
+    if (!childRegSym) {
+      return {
+        valid: false,
+        childSymbol: '',
+        code: 'GOLD_CHILD_SYMBOL_UNCONFIGURED',
+        reason: 'Child account has no registered trading_symbol for Gold copy trading (passthrough disabled).',
+      };
+    }
+
+    if (!this.isGoldSymbol(childRegSym)) {
+      return {
+        valid: false,
+        childSymbol: '',
+        code: 'UNSUPPORTED_GOLD_SYMBOL',
+        reason: `Child registered trading_symbol "${childRegSym}" is not a supported USD Gold symbol.`,
+      };
+    }
+
+    if (parentSym && !this.isGoldSymbol(parentSym)) {
+      return {
+        valid: false,
+        childSymbol: '',
+        code: 'GOLD_SYMBOL_MISMATCH',
+        reason: `Source symbol "${parentSym}" is not a supported USD Gold symbol compatible with child "${childRegSym}".`,
+      };
+    }
+
+    if (input.childSymbolVerified !== true) {
+      return {
+        valid: false,
+        childSymbol: '',
+        code: 'UNVERIFIED_GOLD_SYMBOL',
+        reason: `Child symbol "${childRegSym}" is not verified by live EA heartbeat symbolSpecs telemetry.`,
+      };
+    }
+
+    if (input.mappingSymbol !== undefined && input.mappingSymbol !== null) {
+      const cleanMapSym = String(input.mappingSymbol).trim();
+      if (!cleanMapSym || cleanMapSym !== childRegSym) {
+        return {
+          valid: false,
+          childSymbol: '',
+          code: 'GOLD_MAPPING_SYMBOL_MISMATCH',
+          reason: `Mapping symbol "${cleanMapSym || 'empty'}" disagrees with child verified trading_symbol "${childRegSym}".`,
+        };
+      }
+    }
+
+    const specsMap =
+      input.childVerifiedSymbolSpecs && typeof input.childVerifiedSymbolSpecs === 'object'
+        ? input.childVerifiedSymbolSpecs
+        : null;
+
+    if (!specsMap || !Object.prototype.hasOwnProperty.call(specsMap, childRegSym)) {
+      return {
+        valid: false,
+        childSymbol: '',
+        code: 'GOLD_SYMBOL_SPECS_MISSING',
+        reason: `Child EA heartbeat verified_symbol_specs does not include exact symbol "${childRegSym}".`,
+      };
+    }
+
+    const brokerLimits = this.extractValidBrokerLimits(specsMap[childRegSym]);
+    if (!brokerLimits) {
+      return {
+        valid: false,
+        childSymbol: '',
+        code: 'GOLD_SYMBOL_SPECS_MISSING',
+        reason: `Child EA heartbeat symbolSpecs for "${childRegSym}" lacks valid positive minLot/maxLot/lotStep bounds.`,
+      };
+    }
+
+    const prefix = input.symbolPrefix ? String(input.symbolPrefix).trim() : '';
+    const suffix = input.symbolSuffix ? String(input.symbolSuffix).trim() : '';
+    if (prefix !== '' || suffix !== '') {
+      const affixed = parentSym ? this.adjustSymbol(parentSym, prefix, suffix) : '';
+      if (!affixed || affixed !== childRegSym || !Object.prototype.hasOwnProperty.call(specsMap, affixed)) {
+        return {
+          valid: false,
+          childSymbol: '',
+          code: 'GOLD_SYMBOL_AFFIX_MISMATCH',
+          reason: `Configured symbol prefix/suffix produced "${affixed || 'empty'}", which disagrees with EA-verified child trading_symbol "${childRegSym}".`,
+        };
+      }
+    }
+
+    return {
+      valid: true,
+      childSymbol: childRegSym,
+      brokerLimits,
+    };
   }
 
   /**
@@ -189,6 +364,7 @@ export class RiskEngine {
   public static calculateChildLots(input: LotCalculationInput): LotCalculationResult {
     const {
       parentSymbol,
+      resolvedChildSymbol,
       parentLots,
       orderType,
       parentEquity = 10000,
@@ -199,13 +375,15 @@ export class RiskEngine {
       brokerLimits = { minLot: 0.01, maxLot: 100.0, lotStep: 0.01 },
     } = input;
 
-    const childSymbol = this.adjustSymbol(parentSymbol, lotSettings?.symbolPrefix, lotSettings?.symbolSuffix);
+    const childSymbol = resolvedChildSymbol !== undefined && String(resolvedChildSymbol).trim() !== ''
+      ? String(resolvedChildSymbol).trim()
+      : this.adjustSymbol(parentSymbol, lotSettings?.symbolPrefix, lotSettings?.symbolSuffix);
     if (!childSymbol) {
       return {
         valid: false,
         childLots: 0,
         childSymbol: '',
-        reason: 'Parent symbol is required and cannot be empty.',
+        reason: 'Target execution symbol is required and cannot be empty.',
       };
     }
 

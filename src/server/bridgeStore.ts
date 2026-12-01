@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { OrderType, MappingExecutionStatus, TradeMapping, SyncLog } from '../types';
 import { BALANCE_PAUSE_THRESHOLD_USD, BALANCE_RESUME_THRESHOLD_USD } from '../config/policy.ts';
 import { isMissingRelationError, sanitizeAuditText } from './billingService.ts';
+import { RiskEngine } from './riskEngine.ts';
 
 function isMissingSchemaColumnError(err: any): boolean {
   const msg = String(err?.message || '').toLowerCase();
@@ -27,6 +28,8 @@ export interface RegisteredTerminal {
   accountNumber: string;
   brokerServer: string;
   brokerName: string;
+  tradingSymbol?: string | null;
+  symbolVerified?: boolean;
   lastSeenAt: string;
   pingMs: number;
   status: 'connected' | 'disconnected';
@@ -215,7 +218,7 @@ export class BridgeStore {
     if (supabaseClient) {
       try {
         const extendedCols =
-          'id, user_id, account_role, account_type, account_number, broker_server, broker_name, connection_status, last_sync, error_message, ping_ms, verified_balance, verified_equity, balance_verified_at, verified_symbol_specs';
+          'id, user_id, account_role, account_type, account_number, broker_server, broker_name, broker_id, trading_symbol, symbol_verified, connection_status, last_sync, error_message, ping_ms, verified_balance, verified_equity, balance_verified_at, verified_symbol_specs';
         const baseCols =
           'id, user_id, account_role, account_type, account_number, broker_server, broker_name, connection_status, last_sync, error_message, ping_ms';
 
@@ -315,6 +318,16 @@ export class BridgeStore {
                 };
               }
               verifiedTelemetryFields.verified_symbol_specs = existingSpecs;
+
+              // Only mark symbol_verified = true when the EA heartbeat itself reports valid broker
+              // symbolSpecs for the exact registered trading_symbol. Never infer or mark verified without EA proof.
+              const registeredSym = typeof (acc as any).trading_symbol === 'string' ? (acc as any).trading_symbol.trim() : '';
+              const hasExactEaSpec = Boolean(
+                registeredSym &&
+                  Object.prototype.hasOwnProperty.call(telemetry.verifiedSymbolSpecs, registeredSym) &&
+                  RiskEngine.extractValidBrokerLimits(telemetry.verifiedSymbolSpecs[registeredSym])
+              );
+              verifiedTelemetryFields.symbol_verified = hasExactEaSpec;
             }
           }
 
@@ -372,6 +385,11 @@ export class BridgeStore {
             accountNumber: acc.account_number,
             brokerServer: acc.broker_server,
             brokerName: acc.broker_name || 'MetaTrader 5',
+            tradingSymbol: (acc as any).trading_symbol ?? null,
+            symbolVerified:
+              typeof verifiedTelemetryFields.symbol_verified === 'boolean'
+                ? verifiedTelemetryFields.symbol_verified
+                : Boolean((acc as any).symbol_verified),
             lastSeenAt: nowIso,
             pingMs: typeof telemetryFields.ping_ms === 'number' ? telemetryFields.ping_ms : (Number(acc.ping_ms) || 12),
             status: 'connected',

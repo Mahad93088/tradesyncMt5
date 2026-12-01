@@ -415,6 +415,7 @@ async function runTests() {
         broker_name: 'XM',
         broker_server: 'XMGlobal-MT5 2',
         account_type: 'demo',
+        trading_symbol: 'XAUUSD',
         balance: 10000,
         equity: 10000,
         currency: 'USD',
@@ -664,7 +665,14 @@ async function runTests() {
 
     const hbChild1 = await httpReq(baseUrl, 'POST', '/api/v1/bridge/heartbeat', {
       headers: { 'X-Terminal-Token': childToken, 'X-Account-Number': '600101' },
-      body: { accountNumber: '600101', accountType: 'demo', balance: 10000, equity: 10000, pingMs: 28 },
+      body: {
+        accountNumber: '600101',
+        accountType: 'demo',
+        balance: 10000,
+        equity: 10000,
+        pingMs: 28,
+        symbolSpecs: { XAUUSD: { minLot: 0.01, maxLot: 100, lotStep: 0.01 } },
+      },
     });
     assert.strictEqual(hbChild1.status, 200);
 
@@ -723,10 +731,10 @@ async function runTests() {
       headers: { 'X-Terminal-Token': parentToken, 'X-Account-Number': '500101' },
       body: {
         ticket: '11223344',
-        symbol: 'EURUSD',
+        symbol: 'XAUUSD',
         type: 'BUY',
         lots: 1.0,
-        openPrice: 1.095,
+        openPrice: 2450.5,
       },
     });
     assert.strictEqual(failedOpenRes.status, 500, 'Mapping write failure must fail loudly with HTTP 500');

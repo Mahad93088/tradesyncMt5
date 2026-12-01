@@ -1566,14 +1566,27 @@ export function createApiApp(deps?: ApiAppDependencies) {
     }
     const entries = Object.entries(verifiedSymbolSpecs);
     if (entries.length === 0) return { valid: true };
-    const preferred = String(tradingSymbol || '').trim().toUpperCase();
-    const matched =
-      (preferred ? entries.find(([sym]) => sym.trim().toUpperCase() === preferred) : undefined) ||
-      entries.find(([sym]) => {
-        const up = sym.trim().toUpperCase();
-        return up.includes('XAU') || up.includes('GOLD');
-      }) ||
-      entries[0];
+
+    const cleanPreferred = String(tradingSymbol || '').trim();
+    let matched: [string, any] | undefined;
+
+    if (cleanPreferred) {
+      // Exact symbol match only when trading_symbol is configured; never fall back to another broker symbol's specs.
+      matched = entries.find(([sym]) => sym.trim() === cleanPreferred);
+      if (!matched) {
+        return {
+          valid: false,
+          code: 'GOLD_SYMBOL_SPECS_MISSING',
+          error: `Verified EA broker symbol specifications do not match registered symbol "${cleanPreferred}". Wait for live EA heartbeat verification for "${cleanPreferred}".`,
+        };
+      }
+    } else {
+      matched =
+        entries.find(([sym]) => {
+          const up = sym.trim().toUpperCase();
+          return up.includes('XAU') || up.includes('GOLD');
+        }) || entries[0];
+    }
 
     if (!matched) return { valid: true };
     const [specSym, specRaw] = matched;
@@ -2464,6 +2477,8 @@ export function createApiApp(deps?: ApiAppDependencies) {
       accountRole: auth.terminal.accountRole,
       accountNumber: auth.terminal.accountNumber,
       brokerServer: auth.terminal.brokerServer,
+      tradingSymbol: auth.terminal.tradingSymbol ?? null,
+      symbolVerified: Boolean(auth.terminal.symbolVerified),
       connectionStatus: 'connected',
       lastSync: auth.terminal.lastSeenAt,
       telemetry,
@@ -2917,8 +2932,10 @@ export function createApiApp(deps?: ApiAppDependencies) {
 
       let resolvedBrokerId: string | null = brokerId && isValidUUID(brokerId) ? String(brokerId).trim() : null;
       let resolvedBrokerName = cleanBrokerName;
-      let resolvedTradingSymbol = tradingSymbol ? String(tradingSymbol).trim() : 'XAUUSD';
-      let resolvedSymbolVerified = false;
+      const explicitTradingSymbol = tradingSymbol != null ? String(tradingSymbol).trim() : '';
+      let resolvedTradingSymbol = explicitTradingSymbol || 'XAUUSD';
+      // Never mark a symbol verified without live EA heartbeat symbolSpecs evidence.
+      const resolvedSymbolVerified = false;
 
       if (resolvedBrokerId) {
         const { data: bRow, error: bErr } = await dbClient
@@ -2933,20 +2950,29 @@ export function createApiApp(deps?: ApiAppDependencies) {
             .select('symbol_code, is_active, is_verified')
             .eq('broker_id', resolvedBrokerId)
             .eq('is_active', true);
-          if (syms && syms.length > 0 && tradingSymbol) {
-            const matchedSym = syms.find((s: any) => s.symbol_code === resolvedTradingSymbol);
-            if (!matchedSym) {
-              return res.status(400).json({
-                success: false,
-                code: 'INVALID_BROKER_SYMBOL',
-                error: `Symbol "${resolvedTradingSymbol}" is not in the active Gold symbol list for ${bRow.name}. Allowed: ${syms.map((s: any) => s.symbol_code).join(', ')}.`,
-              });
+          if (syms && syms.length > 0) {
+            if (explicitTradingSymbol) {
+              const matchedSym = syms.find((s: any) => s.symbol_code === resolvedTradingSymbol);
+              if (!matchedSym) {
+                return res.status(400).json({
+                  success: false,
+                  code: 'INVALID_BROKER_SYMBOL',
+                  error: `Symbol "${resolvedTradingSymbol}" is not in the active Gold symbol list for ${bRow.name}. Allowed: ${syms.map((s: any) => s.symbol_code).join(', ')}.`,
+                });
+              }
+            } else {
+              resolvedTradingSymbol = String(syms[0].symbol_code || 'XAUUSD').trim();
             }
-            resolvedSymbolVerified = Boolean(matchedSym.is_verified);
           }
         }
-      } else if (tradingSymbol) {
-        resolvedTradingSymbol = String(tradingSymbol).trim();
+      }
+
+      if (explicitTradingSymbol && !RiskEngine.isGoldSymbol(resolvedTradingSymbol)) {
+        return res.status(400).json({
+          success: false,
+          code: 'UNSUPPORTED_GOLD_SYMBOL',
+          error: `Unsupported Gold symbol "${resolvedTradingSymbol}". Expected a valid USD Gold symbol (e.g. GOLD, XAUUSD, XAUUSD.a, XAUUSD.p, XAUUSDm).`,
+        });
       }
 
       const accountPayload: Record<string, any> = {
@@ -2991,9 +3017,12 @@ export function createApiApp(deps?: ApiAppDependencies) {
         };
         let updRes = await dbClient
           .from('mt5_accounts')
-          .update({ ...basePatch, ...extendedFields })
+          .update({ ...basePatch, ...extendedFields, verified_symbol_specs: null })
           .eq('id', accountId);
-        if (updRes.error && isMissingRelationError(updRes.error)) {
+        if (updRes.error && (isMissingRelationError(updRes.error) || isMissingRiskColumnError(updRes.error))) {
+          updRes = await dbClient.from('mt5_accounts').update({ ...basePatch, ...extendedFields }).eq('id', accountId);
+        }
+        if (updRes.error && (isMissingRelationError(updRes.error) || isMissingRiskColumnError(updRes.error))) {
           updRes = await dbClient.from('mt5_accounts').update(basePatch).eq('id', accountId);
         }
 
@@ -3401,8 +3430,10 @@ export function createApiApp(deps?: ApiAppDependencies) {
 
       let resolvedBrokerId: string | null = brokerId && isValidUUID(brokerId) ? String(brokerId).trim() : null;
       let resolvedBrokerName = cleanBrokerName;
-      let resolvedTradingSymbol = tradingSymbol ? String(tradingSymbol).trim() : 'XAUUSD';
-      let resolvedSymbolVerified = false;
+      const explicitTradingSymbol = tradingSymbol != null ? String(tradingSymbol).trim() : '';
+      let resolvedTradingSymbol = explicitTradingSymbol || 'XAUUSD';
+      // Never mark a symbol verified without live EA heartbeat symbolSpecs evidence.
+      const resolvedSymbolVerified = false;
 
       if (resolvedBrokerId) {
         const { data: bRow, error: bErr } = await dbClient
@@ -3417,18 +3448,29 @@ export function createApiApp(deps?: ApiAppDependencies) {
             .select('symbol_code, is_active, is_verified')
             .eq('broker_id', resolvedBrokerId)
             .eq('is_active', true);
-          if (syms && syms.length > 0 && tradingSymbol) {
-            const matchedSym = syms.find((s: any) => s.symbol_code === resolvedTradingSymbol);
-            if (!matchedSym) {
-              return res.status(400).json({
-                success: false,
-                code: 'INVALID_BROKER_SYMBOL',
-                error: `Symbol "${resolvedTradingSymbol}" is not in the active Gold symbol list for ${bRow.name}. Allowed: ${syms.map((s: any) => s.symbol_code).join(', ')}.`,
-              });
+          if (syms && syms.length > 0) {
+            if (explicitTradingSymbol) {
+              const matchedSym = syms.find((s: any) => s.symbol_code === resolvedTradingSymbol);
+              if (!matchedSym) {
+                return res.status(400).json({
+                  success: false,
+                  code: 'INVALID_BROKER_SYMBOL',
+                  error: `Symbol "${resolvedTradingSymbol}" is not in the active Gold symbol list for ${bRow.name}. Allowed: ${syms.map((s: any) => s.symbol_code).join(', ')}.`,
+                });
+              }
+            } else {
+              resolvedTradingSymbol = String(syms[0].symbol_code || 'XAUUSD').trim();
             }
-            resolvedSymbolVerified = Boolean(matchedSym.is_verified);
           }
         }
+      }
+
+      if (explicitTradingSymbol && !RiskEngine.isGoldSymbol(resolvedTradingSymbol)) {
+        return res.status(400).json({
+          success: false,
+          code: 'UNSUPPORTED_GOLD_SYMBOL',
+          error: `Unsupported Gold symbol "${resolvedTradingSymbol}". Expected a valid USD Gold symbol (e.g. GOLD, XAUUSD, XAUUSD.a, XAUUSD.p, XAUUSDm).`,
+        });
       }
 
       const extFields: Record<string, any> = {
@@ -3452,8 +3494,14 @@ export function createApiApp(deps?: ApiAppDependencies) {
           terminal_token_prefix: tokenPrefix,
           terminal_token_created_at: new Date().toISOString(),
         };
-        let updRes = await dbClient.from('mt5_accounts').update({ ...basePatch, ...extFields }).eq('id', accountId);
-        if (updRes.error && isMissingRelationError(updRes.error)) {
+        let updRes = await dbClient
+          .from('mt5_accounts')
+          .update({ ...basePatch, ...extFields, verified_symbol_specs: null })
+          .eq('id', accountId);
+        if (updRes.error && (isMissingRelationError(updRes.error) || isMissingRiskColumnError(updRes.error))) {
+          updRes = await dbClient.from('mt5_accounts').update({ ...basePatch, ...extFields }).eq('id', accountId);
+        }
+        if (updRes.error && (isMissingRelationError(updRes.error) || isMissingRiskColumnError(updRes.error))) {
           updRes = await dbClient.from('mt5_accounts').update(basePatch).eq('id', accountId);
         }
 
@@ -4125,6 +4173,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
       childBalance: number;
       childEquity: number;
       activationEpoch: number;
+      resolvedChildSymbol: string;
       brokerLimits?: { minLot: number; maxLot: number; lotStep: number };
     }
 
@@ -4134,11 +4183,21 @@ export function createApiApp(deps?: ApiAppDependencies) {
 
     try {
       // 1. Authoritative check on Parent MT5 account & profile
-      const { data: parentAcc, error: parentAccErr } = await dbClient
+      let { data: parentAcc, error: parentAccErr } = await dbClient
         .from('mt5_accounts')
-        .select('id, user_id, account_role, account_type, connection_status, balance, equity')
+        .select('id, user_id, account_role, account_type, connection_status, balance, equity, broker_id, broker_name, broker_server, trading_symbol, symbol_verified')
         .eq('id', auth.terminal.accountId)
         .maybeSingle();
+
+      if (parentAccErr && (isMissingRelationError(parentAccErr) || isMissingRiskColumnError(parentAccErr))) {
+        const fallbackParentRes = await dbClient
+          .from('mt5_accounts')
+          .select('id, user_id, account_role, account_type, connection_status, balance, equity')
+          .eq('id', auth.terminal.accountId)
+          .maybeSingle();
+        parentAcc = fallbackParentRes.data as any;
+        parentAccErr = fallbackParentRes.error;
+      }
 
       if (parentAccErr) {
         return res.status(500).json({
@@ -4287,12 +4346,12 @@ export function createApiApp(deps?: ApiAppDependencies) {
           let { data: childAcc, error: childAccErr } = await dbClient
             .from('mt5_accounts')
             .select(
-              'id, user_id, account_role, account_type, connection_status, balance, equity, verified_balance, verified_equity, balance_verified_at, verified_symbol_specs'
+              'id, user_id, account_role, account_type, connection_status, balance, equity, broker_id, broker_name, broker_server, trading_symbol, symbol_verified, verified_balance, verified_equity, balance_verified_at, verified_symbol_specs'
             )
             .eq('id', a.child_account_id)
             .maybeSingle();
 
-          if (childAccErr && isMissingRiskColumnError(childAccErr)) {
+          if (childAccErr && (isMissingRelationError(childAccErr) || isMissingRiskColumnError(childAccErr))) {
             const fallbackChildRes = await dbClient
               .from('mt5_accounts')
               .select('id, user_id, account_role, account_type, connection_status, balance, equity')
@@ -4388,26 +4447,52 @@ export function createApiApp(deps?: ApiAppDependencies) {
           }
 
           const lotSettings = RiskEngine.normalizeLotSettingsFromRow(a);
-          const targetChildSym = `${String(lotSettings.symbolPrefix || '').trim()}${String(symbol).trim()}${String(lotSettings.symbolSuffix || '').trim()}`;
-          const specsMap =
-            childAcc.verified_symbol_specs && typeof childAcc.verified_symbol_specs === 'object'
-              ? childAcc.verified_symbol_specs
-              : {};
-          const rawSpec = specsMap[targetChildSym] || specsMap[String(symbol).trim()];
-          const brokerLimits =
-            rawSpec &&
-            Number.isFinite(Number(rawSpec.minLot)) &&
-            Number(rawSpec.minLot) > 0 &&
-            Number.isFinite(Number(rawSpec.maxLot)) &&
-            Number(rawSpec.maxLot) >= Number(rawSpec.minLot) &&
-            Number.isFinite(Number(rawSpec.lotStep)) &&
-            Number(rawSpec.lotStep) > 0
-              ? {
-                  minLot: Number(rawSpec.minLot),
-                  maxLot: Number(rawSpec.maxLot),
-                  lotStep: Number(rawSpec.lotStep),
-                }
-              : undefined;
+          const cleanParentSym = String(symbol).trim();
+          const isGoldTradeOrAccount =
+            RiskEngine.isGoldSymbol(cleanParentSym) || RiskEngine.isGoldSymbol(childAcc.trading_symbol);
+
+          let resolvedChildSymbol = '';
+          let brokerLimits: { minLot: number; maxLot: number; lotStep: number } | undefined;
+
+          if (isGoldTradeOrAccount) {
+            const symResolution = RiskEngine.resolveGoldChildSymbol({
+              parentSymbol: cleanParentSym,
+              childTradingSymbol: childAcc.trading_symbol,
+              childSymbolVerified: childAcc.symbol_verified,
+              childVerifiedSymbolSpecs: childAcc.verified_symbol_specs,
+              symbolPrefix: lotSettings.symbolPrefix,
+              symbolSuffix: lotSettings.symbolSuffix,
+            });
+
+            if (!symResolution.valid) {
+              await bridgeStore.addSyncLog(
+                {
+                  eventType: symResolution.code || 'UNVERIFIED_GOLD_SYMBOL',
+                  level: 'warn',
+                  details: `Skipped Gold copy for child ${a.child_account_id} (parent "${cleanParentSym}" -> child "${childAcc.trading_symbol || 'unset'}"): ${symResolution.reason}`,
+                  ticket: parentTicketStr,
+                },
+                dbClient
+              );
+              continue;
+            }
+
+            resolvedChildSymbol = symResolution.childSymbol;
+            brokerLimits = symResolution.brokerLimits;
+          } else {
+            const targetChildSym = RiskEngine.adjustSymbol(
+              cleanParentSym,
+              lotSettings.symbolPrefix,
+              lotSettings.symbolSuffix
+            );
+            const specsMap =
+              childAcc.verified_symbol_specs && typeof childAcc.verified_symbol_specs === 'object'
+                ? childAcc.verified_symbol_specs
+                : {};
+            const rawSpec = specsMap[targetChildSym] || specsMap[cleanParentSym];
+            brokerLimits = RiskEngine.extractValidBrokerLimits(rawSpec);
+            resolvedChildSymbol = targetChildSym;
+          }
 
           assignedChildren.push({
             childAccountId: a.child_account_id,
@@ -4415,6 +4500,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
             childBalance: verifiedBal,
             childEquity: Number.isFinite(verifiedEq) ? verifiedEq : verifiedBal,
             activationEpoch: Number(a.activation_epoch) || 1,
+            resolvedChildSymbol,
             brokerLimits,
           });
         }
@@ -4462,6 +4548,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
       for (const child of assignedChildren) {
         const sizing = RiskEngine.calculateChildLots({
           parentSymbol: symbol,
+          resolvedChildSymbol: child.resolvedChildSymbol,
           parentLots: parentLotsNum,
           orderType: type,
           parentEquity,
@@ -4691,31 +4778,57 @@ export function createApiApp(deps?: ApiAppDependencies) {
         const rejectedChildren: Array<{ childAccountId: string; reason: string }> = [];
 
         for (const map of openMappings) {
-          const { data: childAcc } = await dbClient
+          let { data: childAcc, error: childAccErr } = await dbClient
             .from('mt5_accounts')
-            .select('id, verified_symbol_specs')
+            .select('id, trading_symbol, symbol_verified, verified_symbol_specs')
             .eq('id', map.childAccountId)
             .maybeSingle();
 
-          const specsMap =
-            childAcc?.verified_symbol_specs && typeof childAcc.verified_symbol_specs === 'object'
-              ? childAcc.verified_symbol_specs
-              : {};
-          const specRaw = specsMap[map.symbol];
-          const brokerLimits =
-            specRaw &&
-            Number.isFinite(Number(specRaw.minLot)) &&
-            Number(specRaw.minLot) > 0 &&
-            Number.isFinite(Number(specRaw.maxLot)) &&
-            Number(specRaw.maxLot) >= Number(specRaw.minLot) &&
-            Number.isFinite(Number(specRaw.lotStep)) &&
-            Number(specRaw.lotStep) > 0
-              ? {
-                  minLot: Number(specRaw.minLot),
-                  maxLot: Number(specRaw.maxLot),
-                  lotStep: Number(specRaw.lotStep),
-                }
-              : undefined;
+          if (childAccErr && (isMissingRelationError(childAccErr) || isMissingRiskColumnError(childAccErr))) {
+            const fbChild = await dbClient
+              .from('mt5_accounts')
+              .select('id, verified_symbol_specs')
+              .eq('id', map.childAccountId)
+              .maybeSingle();
+            childAcc = fbChild.data as any;
+          }
+
+          let targetSymbol = String(map.symbol || '').trim();
+          let brokerLimits: { minLot: number; maxLot: number; lotStep: number } | undefined;
+
+          if (RiskEngine.isGoldSymbol(targetSymbol) || RiskEngine.isGoldSymbol(childAcc?.trading_symbol)) {
+            const symResolution = RiskEngine.resolveGoldChildSymbol({
+              parentSymbol: targetSymbol,
+              childTradingSymbol: childAcc?.trading_symbol,
+              childSymbolVerified: childAcc?.symbol_verified,
+              childVerifiedSymbolSpecs: childAcc?.verified_symbol_specs,
+              mappingSymbol: targetSymbol,
+            });
+            if (!symResolution.valid) {
+              rejectedChildren.push({
+                childAccountId: map.childAccountId,
+                reason: symResolution.reason || 'Gold symbol verification failed on partial close.',
+              });
+              await bridgeStore.addSyncLog(
+                {
+                  eventType: symResolution.code || 'GOLD_CLOSE_SYMBOL_MISMATCH',
+                  level: 'warn',
+                  details: `Partial close rejected for child ${map.childAccountId} (parent #${parentTicketStr}): ${symResolution.reason}`,
+                  ticket: parentTicketStr,
+                },
+                dbClient
+              );
+              continue;
+            }
+            targetSymbol = symResolution.childSymbol;
+            brokerLimits = symResolution.brokerLimits;
+          } else {
+            const specsMap =
+              childAcc?.verified_symbol_specs && typeof childAcc.verified_symbol_specs === 'object'
+                ? childAcc.verified_symbol_specs
+                : {};
+            brokerLimits = RiskEngine.extractValidBrokerLimits(specsMap[targetSymbol]);
+          }
 
           const inferredTotalLots =
             totalLots != null && Number.isFinite(Number(totalLots)) && Number(totalLots) > 0
@@ -4725,7 +4838,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
               : closedLotsNum + remainingLotsNum;
 
           const partialCalc = RiskEngine.calculatePartialChildCloseLots({
-            symbol: map.symbol,
+            symbol: targetSymbol,
             closedParentLots: closedLotsNum,
             remainingParentLots: remainingLotsNum,
             initialParentLots: inferredTotalLots,
@@ -4769,7 +4882,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
               parentAccountId: terminal.accountId,
               parentTicket: parentTicketStr,
               childTicket: childTicketVal,
-              symbol: map.symbol,
+              symbol: targetSymbol,
               orderType: map.orderType,
               lots: partialCalc.childCloseLots,
               magicNumber: '888999',
@@ -4782,6 +4895,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
             instructionId: instruction.instructionId,
             childAccountId: instruction.childAccountId,
             childTicket: instruction.childTicket,
+            symbol: instruction.symbol,
             lots: instruction.lots,
             childRemainingAfterLots: partialCalc.childRemainingLotsAfter,
             closeFraction: partialCalc.closeRatio,
@@ -4826,7 +4940,51 @@ export function createApiApp(deps?: ApiAppDependencies) {
       );
 
       const queuedClose = [];
+      const rejectedChildren: Array<{ childAccountId: string; reason: string }> = [];
       for (const map of mappings.filter((m) => m.status !== 'CLOSED' && m.status !== 'FAILED')) {
+        let { data: childAcc, error: childAccErr } = await dbClient
+          .from('mt5_accounts')
+          .select('id, trading_symbol, symbol_verified, verified_symbol_specs')
+          .eq('id', map.childAccountId)
+          .maybeSingle();
+
+        if (childAccErr && (isMissingRelationError(childAccErr) || isMissingRiskColumnError(childAccErr))) {
+          const fbChild = await dbClient
+            .from('mt5_accounts')
+            .select('id, verified_symbol_specs')
+            .eq('id', map.childAccountId)
+            .maybeSingle();
+          childAcc = fbChild.data as any;
+        }
+
+        let targetSymbol = String(map.symbol || '').trim();
+        if (RiskEngine.isGoldSymbol(targetSymbol) || RiskEngine.isGoldSymbol(childAcc?.trading_symbol)) {
+          const symResolution = RiskEngine.resolveGoldChildSymbol({
+            parentSymbol: targetSymbol,
+            childTradingSymbol: childAcc?.trading_symbol,
+            childSymbolVerified: childAcc?.symbol_verified,
+            childVerifiedSymbolSpecs: childAcc?.verified_symbol_specs,
+            mappingSymbol: targetSymbol,
+          });
+          if (!symResolution.valid) {
+            rejectedChildren.push({
+              childAccountId: map.childAccountId,
+              reason: symResolution.reason || 'Gold symbol verification failed on full close.',
+            });
+            await bridgeStore.addSyncLog(
+              {
+                eventType: symResolution.code || 'GOLD_CLOSE_SYMBOL_MISMATCH',
+                level: 'warn',
+                details: `Full close rejected for child ${map.childAccountId} (parent #${parentTicketStr}): ${symResolution.reason}`,
+                ticket: parentTicketStr,
+              },
+              dbClient
+            );
+            continue;
+          }
+          targetSymbol = symResolution.childSymbol;
+        }
+
         const idempotencyKey = `${parentTicketStr}_${map.childAccountId}_CLOSE`;
         const childTicketVal = map.childTradeTicket && String(map.childTradeTicket) !== '0' ? String(map.childTradeTicket) : undefined;
         const lotsToClose = Number.isFinite(map.childRemainingLots) && map.childRemainingLots > 0
@@ -4840,7 +4998,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
             parentAccountId: terminal.accountId,
             parentTicket: parentTicketStr,
             childTicket: childTicketVal,
-            symbol: map.symbol,
+            symbol: targetSymbol,
             orderType: map.orderType,
             lots: lotsToClose,
             magicNumber: '888999',
@@ -4853,6 +5011,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
           instructionId: instruction.instructionId,
           childAccountId: instruction.childAccountId,
           childTicket: instruction.childTicket,
+          symbol: instruction.symbol,
           lots: instruction.lots,
           isDuplicate,
         });
@@ -4875,6 +5034,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
         parentTicket: parentTicketStr,
         closeInstructionsQueued: queuedClose.length,
         instructions: queuedClose,
+        ...(rejectedChildren.length > 0 ? { rejectedChildren } : {}),
       });
     } catch (err: any) {
       console.error('[TradeClose] Execution error:', err.message);
@@ -4993,6 +5153,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
       }
 
       let modifiedCount = 0;
+      const rejectedChildren: Array<{ childAccountId: string; reason: string }> = [];
       for (const map of mappings) {
         if (syncSlTpByChild.get(map.childAccountId) === false) {
           await bridgeStore.addSyncLog(
@@ -5006,6 +5167,50 @@ export function createApiApp(deps?: ApiAppDependencies) {
           );
           continue;
         }
+
+        let { data: childAcc, error: childAccErr } = await dbClient
+          .from('mt5_accounts')
+          .select('id, trading_symbol, symbol_verified, verified_symbol_specs')
+          .eq('id', map.childAccountId)
+          .maybeSingle();
+
+        if (childAccErr && (isMissingRelationError(childAccErr) || isMissingRiskColumnError(childAccErr))) {
+          const fbChild = await dbClient
+            .from('mt5_accounts')
+            .select('id, verified_symbol_specs')
+            .eq('id', map.childAccountId)
+            .maybeSingle();
+          childAcc = fbChild.data as any;
+        }
+
+        let targetSymbol = String(map.symbol || '').trim();
+        if (RiskEngine.isGoldSymbol(targetSymbol) || RiskEngine.isGoldSymbol(childAcc?.trading_symbol)) {
+          const symResolution = RiskEngine.resolveGoldChildSymbol({
+            parentSymbol: targetSymbol,
+            childTradingSymbol: childAcc?.trading_symbol,
+            childSymbolVerified: childAcc?.symbol_verified,
+            childVerifiedSymbolSpecs: childAcc?.verified_symbol_specs,
+            mappingSymbol: targetSymbol,
+          });
+          if (!symResolution.valid) {
+            rejectedChildren.push({
+              childAccountId: map.childAccountId,
+              reason: symResolution.reason || 'Gold symbol verification failed on SL/TP modify.',
+            });
+            await bridgeStore.addSyncLog(
+              {
+                eventType: symResolution.code || 'GOLD_MODIFY_SYMBOL_MISMATCH',
+                level: 'warn',
+                details: `SL/TP modify rejected for child ${map.childAccountId} (parent #${parentTicketStr}): ${symResolution.reason}`,
+                ticket: parentTicketStr,
+              },
+              dbClient
+            );
+            continue;
+          }
+          targetSymbol = symResolution.childSymbol;
+        }
+
         const idempotencyKey = `${parentTicketStr}_${map.childAccountId}_MODIFY_${sl}_${tp}`;
         const childTicketVal = map.childTradeTicket && String(map.childTradeTicket) !== '0' ? String(map.childTradeTicket) : undefined;
         await bridgeStore.queueInstruction(
@@ -5016,7 +5221,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
             parentAccountId: terminal.accountId,
             parentTicket: parentTicketStr,
             childTicket: childTicketVal,
-            symbol: map.symbol,
+            symbol: targetSymbol,
             orderType: map.orderType,
             lots: map.childLots,
             sl: sl != null && sl !== '' ? Number(sl) : undefined,
@@ -5045,7 +5250,12 @@ export function createApiApp(deps?: ApiAppDependencies) {
         );
       }
 
-      return res.status(200).json({ success: true, parentTicket: parentTicketStr, modifiedCount });
+      return res.status(200).json({
+        success: true,
+        parentTicket: parentTicketStr,
+        modifiedCount,
+        ...(rejectedChildren.length > 0 ? { rejectedChildren } : {}),
+      });
     } catch (err: any) {
       console.error('[TradeModify] Execution error:', err.message);
       await bridgeStore.addSyncLog(
