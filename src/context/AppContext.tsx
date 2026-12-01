@@ -561,7 +561,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const dbTradesRaw: any[] =
           tradesJson?.success && Array.isArray(tradesJson.trades) ? tradesJson.trades : [];
 
-        const combinedTrades = buildCloudTrades(dbTradesRaw, loadedMappings);
+        const isTraderCaller = authUser.role === 'trader';
+        const combinedTrades = buildCloudTrades(dbTradesRaw, loadedMappings, { studentSafe: isTraderCaller });
         if (mappingsParsed.status.ok) {
           setTradeMappings(loadedMappings);
         }
@@ -584,6 +585,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               localReadIds.has(n.id) ? { ...n, read: true } : n
             );
           });
+        } else if (isTraderCaller) {
+          setNotifications([]);
         } else {
           setNotifications((prev) => {
             const readIds = new Set(prev.filter((n) => n.read).map((n) => n.id));
@@ -839,7 +842,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setFollowerAccounts(linked);
 
             if (Array.isArray(myJson.trades) && myJson.trades.length > 0 && dbTradesRaw.length === 0) {
-              setTrades(buildCloudTrades(myJson.trades, loadedMappings));
+              setTrades(buildCloudTrades(myJson.trades, loadedMappings, { studentSafe: isTraderCaller }));
             }
 
             if (Array.isArray(myJson.profiles)) {
@@ -858,7 +861,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (Array.isArray(myJson.assignments)) {
               const allTradesForAgg =
                 Array.isArray(myJson.trades) && myJson.trades.length > 0 && dbTradesRaw.length === 0
-                  ? buildCloudTrades(myJson.trades, loadedMappings)
+                  ? buildCloudTrades(myJson.trades, loadedMappings, { studentSafe: isTraderCaller })
                   : combinedTrades;
               setParentChildLinks(
                 mapAssignmentsToLinks(myJson.assignments, myJson.profiles || [], loadedMappings, allTradesForAgg)

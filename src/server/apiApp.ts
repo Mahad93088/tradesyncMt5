@@ -30,6 +30,12 @@ import { registerDay2Routes } from './day2Routes.ts';
 import { registerBrokerRoutes } from './brokerRoutes.ts';
 import { registerMentorStudentRoutes } from './mentorStudentRoutes.ts';
 import { parseStrictNonNegativeBalance } from '../lib/accountValidation.ts';
+import {
+  filterAndScrubSyncLogsForStudent,
+  isStudentRole,
+  sanitizeAssignmentForStudent,
+  sanitizeTradeRowForStudent,
+} from './studentPrivacy.ts';
 import type { MappingExecutionStatus } from '../types';
 
 dotenv.config();
@@ -1554,7 +1560,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
   const bridgeStore = BridgeStore.getInstance();
 
   const isStudentCaller = (caller: { isVerifiedAdmin: boolean; profile?: { role?: string | null } | null }): boolean =>
-    !caller.isVerifiedAdmin && caller.profile?.role !== 'mentor';
+    isStudentRole(caller);
 
   type LotBrokerVerificationStatus =
     | 'verified'
@@ -4043,7 +4049,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
           ];
 
       const assignments = studentCaller
-        ? rawAssignments.map(({ parent_account_id: _dropParentAcc, suspended_by: _dropSuspendedBy, ...safeAssign }: any) => safeAssign)
+        ? rawAssignments.map((a: any) => sanitizeAssignmentForStudent(a))
         : rawAssignments;
 
       const profiles = studentCaller
@@ -4071,7 +4077,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
           .order('open_time', { ascending: false })
           .limit(200);
         scopedTrades = studentCaller
-          ? (tradesData || []).map(({ parent_ticket: _dropPt, parentTicket: _dropPt2, ...safeTrade }: any) => safeTrade)
+          ? (tradesData || []).map((t: any) => sanitizeTradeRowForStudent(t))
           : tradesData || [];
       }
 
@@ -5784,7 +5790,88 @@ export function createApiApp(deps?: ApiAppDependencies) {
         return res.status(200).json({ success: true, logs });
       }
 
-      // Tenant isolation: collect MT5 account IDs owned by caller (plus mentor's follower accounts)
+      if (isStudentCaller(caller)) {
+        const [ownedAccRes, traderAssignRes] = await Promise.all([
+          dbClient
+            .from('mt5_accounts')
+            .select('id, account_number, broker_server, account_role')
+            .eq('user_id', caller.user.id),
+          dbClient
+            .from('mentor_assignments')
+            .select('id, child_account_id')
+            .eq('trader_id', caller.user.id),
+        ]);
+
+        const ownedChildAccounts = (ownedAccRes.data || []).filter((a: any) => a.account_role !== 'parent');
+        const ownedChildIdsRaw = ownedChildAccounts.map((a: any) => String(a.id)).filter(Boolean);
+        const ownedChildIds = new Set<string>(ownedChildIdsRaw.map((id) => id.toLowerCase()));
+        const ownedAssignmentIds = new Set<string>(
+          (traderAssignRes.data || [])
+            .map((a: any) => String(a.id || '').toLowerCase())
+            .filter(Boolean)
+        );
+
+        if (ownedChildIdsRaw.length === 0 && ownedAssignmentIds.size === 0) {
+          return res.status(200).json({ success: true, logs: [] });
+        }
+
+        const ownedChildTickets = new Set<string>();
+        const parentTickets = new Set<string>();
+        const parentTicketsByChildTicket = new Map<string, Set<string>>();
+
+        if (ownedChildIdsRaw.length > 0) {
+          const [mapRes, instRes] = await Promise.all([
+            dbClient
+              .from('trade_mappings')
+              .select('parent_trade_ticket, child_trade_ticket')
+              .in('child_account_id', ownedChildIdsRaw),
+            dbClient
+              .from('bridge_instructions')
+              .select('parent_ticket, child_ticket')
+              .in('child_account_id', ownedChildIdsRaw),
+          ]);
+
+          const registerTicketPair = (childRaw: unknown, parentRaw: unknown) => {
+            const pTicket = parentRaw != null ? String(parentRaw).trim() : '';
+            if (pTicket && pTicket !== '0') {
+              parentTickets.add(pTicket);
+            }
+            const cTicket = childRaw != null ? String(childRaw).trim() : '';
+            if (cTicket && cTicket !== '0') {
+              ownedChildTickets.add(cTicket);
+              if (pTicket && pTicket !== '0') {
+                const existingSet = parentTicketsByChildTicket.get(cTicket) || new Set<string>();
+                existingSet.add(pTicket);
+                parentTicketsByChildTicket.set(cTicket, existingSet);
+              }
+            }
+          };
+
+          for (const m of mapRes.data || []) {
+            registerTicketPair(m.child_trade_ticket, m.parent_trade_ticket);
+          }
+          for (const inst of instRes.data || []) {
+            registerTicketPair(inst.child_ticket, inst.parent_ticket);
+          }
+        }
+
+        const scopedStudentLogs = filterAndScrubSyncLogsForStudent(logs, {
+          ownedChildIds,
+          ownedAssignmentIds,
+          ownedChildTickets,
+          parentTickets,
+          parentTicketsByChildTicket,
+          ownedAccounts: ownedChildAccounts.map((a: any) => ({
+            id: String(a.id),
+            accountNumber: String(a.account_number || '').trim(),
+            brokerServer: String(a.broker_server || '').trim(),
+          })),
+        });
+
+        return res.status(200).json({ success: true, logs: scopedStudentLogs });
+      }
+
+      // Mentor tenant isolation: collect MT5 account IDs owned by caller (plus mentor's follower accounts)
       const [ownedAccRes, mentorAssignRes] = await Promise.all([
         dbClient.from('mt5_accounts').select('id').eq('user_id', caller.user.id),
         dbClient.from('mentor_assignments').select('child_account_id').eq('mentor_id', caller.user.id),
@@ -5888,7 +5975,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
 
       if (error) return res.status(500).json({ success: false, error: error.message });
       const tradesOut = studentCaller
-        ? (data || []).map(({ parent_ticket: _dropPt, parentTicket: _dropPt2, ...safeTrade }: any) => safeTrade)
+        ? (data || []).map((t: any) => sanitizeTradeRowForStudent(t))
         : data || [];
       return res.status(200).json({ success: true, trades: tradesOut });
     } catch (err: any) {
@@ -6232,7 +6319,9 @@ export function createApiApp(deps?: ApiAppDependencies) {
 
       return res.status(200).json({
         success: true,
-        assignment: upsertRes.assignment,
+        assignment: isStudentCaller(caller)
+          ? sanitizeAssignmentForStudent(upsertRes.assignment)
+          : upsertRes.assignment,
         persistedFields: upsertRes.persistedFields,
         lotValidation: parsedLotConfig.lotValidation,
         mentorName: matchedMentor.full_name || 'Verified Mentor',
@@ -6471,7 +6560,10 @@ export function createApiApp(deps?: ApiAppDependencies) {
         details: `Assignment ${assignmentId} status changed to '${nextStatus}'.`,
       });
 
-      return res.status(200).json({ success: true, assignment: updated });
+      return res.status(200).json({
+        success: true,
+        assignment: isStudentCaller(caller) ? sanitizeAssignmentForStudent(updated) : updated,
+      });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err.message || 'Failed to update assignment status' });
     }
@@ -6693,7 +6785,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
 
       return res.status(200).json({
         success: true,
-        assignment: updated,
+        assignment: isStudentCaller(caller) ? sanitizeAssignmentForStudent(updated) : updated,
         persistedFields,
         unpersistedSchemaFields,
         lotValidation: parsedLotConfig.lotValidation,

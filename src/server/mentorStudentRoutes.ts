@@ -7,6 +7,7 @@ import {
 } from './billingService.ts';
 import { CLIENT_PLAN_LIMITS } from '../config/policy.ts';
 import { BridgeStore } from './bridgeStore.ts';
+import { isStudentRole, sanitizeAssignmentForStudent } from './studentPrivacy.ts';
 import type { Day2RouteContext } from './day2Routes.ts';
 
 export function registerMentorStudentRoutes(ctx: Day2RouteContext): void {
@@ -845,7 +846,7 @@ export function registerMentorStudentRoutes(ctx: Day2RouteContext): void {
       const mentorIds = Array.from(new Set<string>((data || []).map((i: any) => i.mentor_id).filter(Boolean)));
       const { data: mentors } =
         mentorIds.length > 0
-          ? await dbClient.from('profiles').select('id, full_name, email').in('id', mentorIds)
+          ? await dbClient.from('profiles').select('id, full_name').in('id', mentorIds)
           : { data: [] as any[] };
       const mentorMap = new Map<string, any>();
       for (const m of mentors || []) mentorMap.set(m.id, m);
@@ -855,7 +856,7 @@ export function registerMentorStudentRoutes(ctx: Day2RouteContext): void {
         invitations: (data || []).map((i: any) => ({
           id: i.id,
           mentorId: i.mentor_id,
-          mentorName: mentorMap.get(i.mentor_id)?.full_name || mentorMap.get(i.mentor_id)?.email || 'Verified Mentor',
+          mentorName: String(mentorMap.get(i.mentor_id)?.full_name || '').trim() || 'Verified Mentor',
           invitedEmail: i.invited_email,
           direction: i.direction,
           status: i.status,
@@ -1027,7 +1028,10 @@ export function registerMentorStudentRoutes(ctx: Day2RouteContext): void {
         details: `Trader responded "${nextStatus}" to mentor invitation ${invitationId}.`,
       });
 
-      return res.status(200).json({ success: true, invitation: updatedInv, assignment });
+      const sanitizedAssignment =
+        assignment && isStudentRole(caller) ? sanitizeAssignmentForStudent(assignment) : assignment;
+
+      return res.status(200).json({ success: true, invitation: updatedInv, assignment: sanitizedAssignment });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err.message || 'Failed to respond to invitation' });
     }

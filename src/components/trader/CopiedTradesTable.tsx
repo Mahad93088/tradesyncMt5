@@ -5,6 +5,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { StatusBadge } from '../common/StatusBadge';
 import { formatTradeProfitDisplay } from '../common/dashboardHelpers';
 import { downloadCsvFile, printCurrentReport } from '../common/exportHelpers';
+import { sanitizeTradeComment } from '../../context/cloudStateUtils';
 
 function formatTime(timestamp?: string | null): string {
   if (!timestamp) return '--';
@@ -54,10 +55,11 @@ export const CopiedTradesTable: React.FC = () => {
 
   const filteredTrades = childTrades.filter((t) => {
     if (!withinTimeframe(t.closeTime || t.openTime)) return false;
+    const safeComment = sanitizeTradeComment(t.comment);
     const matchesSearch =
       t.symbol.toLowerCase().includes(searchQuery.toLowerCase()) ||
       t.ticket.toString().includes(searchQuery) ||
-      (t.comment && t.comment.toLowerCase().includes(searchQuery.toLowerCase()));
+      (safeComment && safeComment.toLowerCase().includes(searchQuery.toLowerCase()));
     const matchesType =
       filterType === 'all'
         ? true

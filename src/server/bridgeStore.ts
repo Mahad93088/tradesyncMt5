@@ -4,6 +4,7 @@ import { OrderType, MappingExecutionStatus, TradeMapping, SyncLog } from '../typ
 import { BALANCE_PAUSE_THRESHOLD_USD, BALANCE_RESUME_THRESHOLD_USD } from '../config/policy.ts';
 import { isMissingRelationError, sanitizeAuditText } from './billingService.ts';
 import { RiskEngine } from './riskEngine.ts';
+import { sanitizeTradeNotesForStudent } from './studentPrivacy.ts';
 
 function isMissingSchemaColumnError(err: any): boolean {
   const msg = String(err?.message || '').toLowerCase();
@@ -1740,7 +1741,7 @@ export class BridgeStore {
             rejectionReason: ack.brokerErrorMessage || undefined,
             isRealized: false,
             profit: null,
-            notes: inst.comment,
+            notes: sanitizeTradeNotesForStudent(inst.comment) ?? undefined,
           },
           supabaseClient
         );

@@ -4,12 +4,22 @@ import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { createApiApp } from '../src/server/apiApp.js';
-import { buildCloudTrades, mapAssignmentsToLinks } from '../src/context/cloudStateUtils.js';
+import { BridgeStore } from '../src/server/bridgeStore.js';
+import {
+  buildCloudNotifications,
+  buildCloudTrades,
+  mapAssignmentsToLinks,
+  mapDbTradeToTrade,
+  sanitizeTradeComment,
+} from '../src/context/cloudStateUtils.js';
 
 interface DbState {
   profiles: Record<string, any>[];
   mt5_accounts: Record<string, any>[];
   mentor_assignments: Record<string, any>[];
+  mentor_trader_invitations: Record<string, any>[];
+  subscription_plans: Record<string, any>[];
+  subscriptions: Record<string, any>[];
   bridge_instructions: Record<string, any>[];
   trade_mappings: Record<string, any>[];
   bridge_sync_logs: Record<string, any>[];
@@ -209,13 +219,20 @@ async function runTests() {
 
   const adminId = crypto.randomUUID();
   const mentorId = crypto.randomUUID();
+  const unnamedMentorId = crypto.randomUUID();
   const traderId = crypto.randomUUID();
   const otherTraderId = crypto.randomUUID();
 
   const parentAccId = crypto.randomUUID();
+  const unnamedParentAccId = crypto.randomUUID();
   const childAccId = crypto.randomUUID();
   const otherChildAccId = crypto.randomUUID();
   const assignId = crypto.randomUUID();
+  const otherAssignId = crypto.randomUUID();
+  const inviteId = crypto.randomUUID();
+  const unnamedInviteId = crypto.randomUUID();
+  const planId = crypto.randomUUID();
+  const nowIso = new Date().toISOString();
 
   const state: DbState = {
     profiles: [
@@ -223,6 +240,7 @@ async function runTests() {
       { id: mentorId, email: 'mentor-secret@tradesync.local', full_name: 'Gold Master Mentor', role: 'mentor', status: 'active' },
       { id: traderId, email: 'student1@tradesync.local', full_name: 'Student One', role: 'trader', status: 'active' },
       { id: otherTraderId, email: 'student2@tradesync.local', full_name: 'Student Two', role: 'trader', status: 'active' },
+      { id: unnamedMentorId, email: 'unnamed-mentor-secret@tradesync.local', full_name: '', role: 'mentor', status: 'active' },
     ],
     mt5_accounts: [
       {
@@ -283,7 +301,25 @@ async function runTests() {
         currency: 'USD',
         leverage: 100,
         connection_status: 'connected',
-        last_sync: new Date().toISOString(),
+        last_sync: nowIso,
+        auto_trading_enabled: true,
+      },
+      {
+        id: unnamedParentAccId,
+        user_id: unnamedMentorId,
+        account_number: '99008877',
+        broker_name: 'Pepperstone',
+        broker_server: 'Pepperstone-Demo',
+        account_role: 'parent',
+        account_type: 'demo',
+        balance: 50000,
+        equity: 50000,
+        margin: 0,
+        free_margin: 50000,
+        currency: 'USD',
+        leverage: 500,
+        connection_status: 'connected',
+        last_sync: nowIso,
         auto_trading_enabled: true,
       },
     ],
@@ -308,10 +344,114 @@ async function runTests() {
         symbol_prefix: '',
         symbol_suffix: '',
         suspended_by: adminId,
-        assigned_at: new Date().toISOString(),
+        assigned_at: nowIso,
+      },
+      {
+        id: otherAssignId,
+        mentor_id: mentorId,
+        trader_id: otherTraderId,
+        parent_account_id: parentAccId,
+        child_account_id: otherChildAccId,
+        status: 'paused',
+        lot_mode: 'parent_lot',
+        lot_multiplier: 1.0,
+        fixed_lot: 0.1,
+        risk_percent: 1.0,
+        max_lot_cap: 50.0,
+        min_lot_clamp: 0.01,
+        slippage_max_pips: 3.0,
+        max_drawdown_percent: 20.0,
+        sync_sl_tp: true,
+        copy_pending_orders: false,
+        symbol_prefix: '',
+        symbol_suffix: '',
+        assigned_at: nowIso,
       },
     ],
-    bridge_instructions: [],
+    mentor_trader_invitations: [
+      {
+        id: inviteId,
+        mentor_id: mentorId,
+        trader_id: traderId,
+        invited_email: 'student1@tradesync.local',
+        direction: 'mentor_to_trader',
+        status: 'pending',
+        message: 'Join my gold demo desk',
+        created_at: nowIso,
+      },
+      {
+        id: unnamedInviteId,
+        mentor_id: unnamedMentorId,
+        trader_id: otherTraderId,
+        invited_email: 'student2@tradesync.local',
+        direction: 'mentor_to_trader',
+        status: 'pending',
+        message: 'Join unnamed mentor',
+        created_at: nowIso,
+      },
+    ],
+    subscription_plans: [
+      {
+        id: planId,
+        code: 'silver',
+        name: 'Silver',
+        max_followers: 50,
+        max_child_accounts: 50,
+        is_active: true,
+      },
+    ],
+    subscriptions: [
+      {
+        id: crypto.randomUUID(),
+        user_id: mentorId,
+        mentor_id: mentorId,
+        plan_id: planId,
+        status: 'active',
+        current_period_end: new Date(Date.now() + 30 * 86400_000).toISOString(),
+        created_at: nowIso,
+      },
+      {
+        id: crypto.randomUUID(),
+        user_id: unnamedMentorId,
+        mentor_id: unnamedMentorId,
+        plan_id: planId,
+        status: 'active',
+        current_period_end: new Date(Date.now() + 30 * 86400_000).toISOString(),
+        created_at: nowIso,
+      },
+    ],
+    bridge_instructions: [
+      {
+        id: 'inst-s1-open',
+        idempotency_key: '88112233_' + childAccId + '_OPEN',
+        action: 'OPEN',
+        child_account_id: childAccId,
+        parent_account_id: parentAccId,
+        parent_ticket: '88112233',
+        child_ticket: '55112233',
+        symbol: 'XAUUSD',
+        order_type: 'BUY',
+        lots: 0.2,
+        comment: 'TradeSync Copy (M#88112233)',
+        status: 'COMPLETED',
+        created_at: nowIso,
+      },
+      {
+        id: 'inst-s2-open',
+        idempotency_key: '88112233_' + otherChildAccId + '_OPEN',
+        action: 'OPEN',
+        child_account_id: otherChildAccId,
+        parent_account_id: parentAccId,
+        parent_ticket: '88112233',
+        child_ticket: '66998877',
+        symbol: 'GOLD',
+        order_type: 'BUY',
+        lots: 0.1,
+        comment: 'TradeSync Copy (M#88112233)',
+        status: 'COMPLETED',
+        created_at: nowIso,
+      },
+    ],
     trade_mappings: [
       {
         id: crypto.randomUUID(),
@@ -323,15 +463,109 @@ async function runTests() {
         order_type: 'BUY',
         parent_lots: 2.5,
         child_lots: 0.2,
-        open_time: new Date().toISOString(),
+        open_time: nowIso,
         latency_ms: 42,
         status: 'EXECUTED',
         retry_count: 0,
         parent_profit_usd: 450.25,
         child_profit_usd: 36.02,
       },
+      {
+        id: crypto.randomUUID(),
+        parent_trade_ticket: '88112233',
+        child_trade_ticket: '66998877',
+        parent_account_id: parentAccId,
+        child_account_id: otherChildAccId,
+        symbol: 'GOLD',
+        order_type: 'BUY',
+        parent_lots: 2.5,
+        child_lots: 0.1,
+        open_time: nowIso,
+        latency_ms: 51,
+        status: 'EXECUTED',
+        retry_count: 0,
+        parent_profit_usd: 450.25,
+        child_profit_usd: 18.01,
+      },
     ],
-    bridge_sync_logs: [],
+    bridge_sync_logs: [
+      {
+        id: crypto.randomUUID(),
+        event_type: 'BRIDGE_PARENT_TRADE_OPEN',
+        level: 'info',
+        details: 'Parent trade #88112233 (BUY XAUUSD 2.5 lots) queued across 2 active child account(s).',
+        ticket: '88112233',
+        created_at: nowIso,
+      },
+      {
+        id: crypto.randomUUID(),
+        event_type: 'CHILD_BALANCE_PAUSED_SKIPPED',
+        level: 'warn',
+        details: `Skipped copy for child ${otherChildAccId}: verified balance $14.50 < $50.`,
+        ticket: '88112233',
+        created_at: nowIso,
+      },
+      {
+        id: crypto.randomUUID(),
+        event_type: 'BROKER_ACK_EXECUTED',
+        level: 'success',
+        details: 'Receiver reported EXECUTED for parent ticket #88112233 -> child #55112233. Latency: 42ms. ',
+        ticket: '55112233',
+        latency_ms: 42,
+        created_at: nowIso,
+      },
+      {
+        id: crypto.randomUUID(),
+        event_type: 'BROKER_ACK_EXECUTED',
+        level: 'success',
+        details: 'Receiver reported EXECUTED for parent ticket #88112233 -> child #66998877. Latency: 51ms. ',
+        ticket: '66998877',
+        latency_ms: 51,
+        created_at: nowIso,
+      },
+      {
+        id: crypto.randomUUID(),
+        event_type: 'CHILD_BALANCE_PAUSED',
+        level: 'warn',
+        details: `Child account ${childAccId} paused automatically (verified balance $35.00 < $50). Open positions kept intact.`,
+        ticket: null,
+        created_at: nowIso,
+      },
+      {
+        id: crypto.randomUUID(),
+        event_type: 'CHILD_BALANCE_PAUSED',
+        level: 'warn',
+        details: `Child account ${otherChildAccId} paused automatically (verified balance $12.00 < $50). Open positions kept intact.`,
+        ticket: null,
+        created_at: nowIso,
+      },
+      {
+        id: crypto.randomUUID(),
+        event_type: 'BRIDGE_TERMINAL_CONNECTED',
+        level: 'success',
+        details: 'PARENT MT5 Demo terminal #99001122 (XMGlobal-MT5 7) connected via EA heartbeat.',
+        ticket: null,
+        latency_ms: 15,
+        created_at: nowIso,
+      },
+      {
+        id: crypto.randomUUID(),
+        event_type: 'BRIDGE_TERMINAL_CONNECTED',
+        level: 'success',
+        details: 'CHILD MT5 Demo terminal #77001122 (ICMarketsSC-Demo) connected via EA heartbeat.',
+        ticket: null,
+        latency_ms: 21,
+        created_at: nowIso,
+      },
+      {
+        id: crypto.randomUUID(),
+        event_type: 'LOT_SETTINGS_UPDATED',
+        level: 'info',
+        details: `Updated lot sizing for assignment ${assignId} (mode=parent_lot) by student1@tradesync.local.`,
+        ticket: null,
+        created_at: nowIso,
+      },
+    ],
     trades: [
       {
         id: crypto.randomUUID(),
@@ -343,7 +577,8 @@ async function runTests() {
         open_price: 2650.5,
         profit: 450.25,
         status: 'OPEN',
-        open_time: new Date().toISOString(),
+        notes: 'Master signal',
+        open_time: nowIso,
       },
       {
         id: crypto.randomUUID(),
@@ -356,7 +591,22 @@ async function runTests() {
         open_price: 2650.7,
         profit: 36.02,
         status: 'OPEN',
-        open_time: new Date().toISOString(),
+        notes: 'TradeSync Copy (M#88112233)',
+        open_time: nowIso,
+      },
+      {
+        id: crypto.randomUUID(),
+        ticket: '66998877',
+        account_id: otherChildAccId,
+        parent_ticket: '88112233',
+        symbol: 'GOLD',
+        type: 'BUY',
+        volume: 0.1,
+        open_price: 2650.8,
+        profit: 18.01,
+        status: 'OPEN',
+        notes: 'Close Parent #88112233',
+        open_time: nowIso,
       },
     ],
     audit_logs: [],
@@ -397,8 +647,9 @@ async function runTests() {
     assert.strictEqual(stuDirRes.status, 200);
     const stuDirText = await stuDirRes.text();
     const stuDirJson = JSON.parse(stuDirText);
-    assert.strictEqual(stuDirJson.mentors.length, 1);
-    const stuMentor = stuDirJson.mentors[0];
+    assert.ok(stuDirJson.mentors.length >= 1);
+    const stuMentor = stuDirJson.mentors.find((m: any) => m.id === mentorId);
+    assert.ok(stuMentor);
     assert.strictEqual(stuMentor.fullName, 'Gold Master Mentor');
     assert.strictEqual(stuMentor.inviteCode, `TS-${mentorId.slice(0, 8).toUpperCase()}`);
     assert.strictEqual(stuMentor.connectionStatus, 'connected');
@@ -415,9 +666,11 @@ async function runTests() {
     });
     assert.strictEqual(mentorDirRes.status, 200);
     const mentorDirJson = await mentorDirRes.json();
-    assert.strictEqual(mentorDirJson.mentors[0].parentAccountNumber, '99001122');
-    assert.strictEqual(mentorDirJson.mentors[0].parentAccountId, parentAccId);
-    assert.strictEqual(mentorDirJson.mentors[0].activeFollowersCount, 1);
+    const mentorEntry = mentorDirJson.mentors.find((m: any) => m.id === mentorId);
+    assert.ok(mentorEntry);
+    assert.strictEqual(mentorEntry.parentAccountNumber, '99001122');
+    assert.strictEqual(mentorEntry.parentAccountId, parentAccId);
+    assert.strictEqual(mentorEntry.activeFollowersCount, 1);
 
     // 1b. GET /api/v1/bridge/my-accounts
     const stuMyAccRes = await fetch(`${baseUrl}/api/v1/bridge/my-accounts`, {
@@ -439,19 +692,21 @@ async function runTests() {
     assert.strictEqual(stuMyAccJson.trades.length, 1);
     assert.strictEqual(stuMyAccJson.trades[0].ticket, '55112233');
     assert.strictEqual(stuMyAccJson.trades[0].parent_ticket, undefined);
+    assert.strictEqual(stuMyAccJson.trades[0].notes, 'TradeSync Copy', 'trades.notes must scrub (M#<parentTicket>) in /my-accounts');
     const mentorPeerProfile = stuMyAccJson.profiles.find((p: any) => p.id === mentorId);
     assert.strictEqual(mentorPeerProfile?.email, undefined, 'Peer mentor email must not leak to student');
     assert.ok(!stuMyAccText.includes('99001122'), 'Parent account number must never leak in student my-accounts');
     assert.ok(!stuMyAccText.includes(parentAccId), 'Parent account ID must never leak in student my-accounts');
     assert.ok(!stuMyAccText.includes('88112233'), 'Parent ticket must never leak in student my-accounts');
     assert.ok(!stuMyAccText.includes('mentor-secret@tradesync.local'));
+    assert.ok(!stuMyAccText.includes('66998877'), 'Other student ticket must never leak in student1 my-accounts');
 
     const mentorMyAccRes = await fetch(`${baseUrl}/api/v1/bridge/my-accounts`, {
       headers: { Authorization: 'Bearer jwt-mentor' },
     });
     assert.strictEqual(mentorMyAccRes.status, 200);
     const mentorMyAccJson = await mentorMyAccRes.json();
-    assert.strictEqual(mentorMyAccJson.linkedAccounts.length, 1);
+    assert.strictEqual(mentorMyAccJson.linkedAccounts.length, 2);
     assert.strictEqual(mentorMyAccJson.assignments[0].parent_account_id, parentAccId);
 
     // 1c. GET /api/v1/bridge/mappings
@@ -474,6 +729,7 @@ async function runTests() {
     assert.ok(!stuMapText.includes('88112233'), 'Parent ticket must never appear in student mappings');
     assert.ok(!stuMapText.includes(parentAccId), 'Parent account ID must never appear in student mappings');
     assert.ok(!stuMapText.includes('450.25'), 'Parent profit must never appear in student mappings');
+    assert.ok(!stuMapText.includes('66998877'), 'Student2 child ticket must never appear in student1 mappings');
 
     const mentorMapRes = await fetch(`${baseUrl}/api/v1/bridge/mappings`, {
       headers: { Authorization: 'Bearer jwt-mentor' },
@@ -484,7 +740,7 @@ async function runTests() {
     assert.strictEqual(mentorMapJson.mappings[0].parentLots, 2.5);
     assert.strictEqual(mentorMapJson.mappings[0].parentProfitUSD, 450.25);
 
-    // 1d. GET /api/v1/bridge/trades
+    // 1d. GET /api/v1/bridge/trades (including notes scrubbing across student1, student2, mentor)
     const stuTradesRes = await fetch(`${baseUrl}/api/v1/bridge/trades`, {
       headers: { Authorization: 'Bearer jwt-trader' },
     });
@@ -494,19 +750,188 @@ async function runTests() {
     assert.strictEqual(stuTradesJson.trades.length, 1);
     assert.strictEqual(stuTradesJson.trades[0].ticket, '55112233');
     assert.strictEqual(stuTradesJson.trades[0].parent_ticket, undefined);
+    assert.strictEqual(stuTradesJson.trades[0].notes, 'TradeSync Copy');
     assert.ok(!stuTradesText.includes('88112233'), 'Parent ticket must never leak in student trades');
+    assert.ok(!stuTradesText.includes('66998877'), 'Student2 trade must never leak in student1 trades');
 
-    // Verify client helpers handle redacted student responses cleanly without 'undefined' strings
-    const rebuilt = buildCloudTrades([], stuMapJson.mappings);
+    const stu2TradesRes = await fetch(`${baseUrl}/api/v1/bridge/trades`, {
+      headers: { Authorization: 'Bearer jwt-other' },
+    });
+    assert.strictEqual(stu2TradesRes.status, 200);
+    const stu2TradesText = await stu2TradesRes.text();
+    const stu2TradesJson = JSON.parse(stu2TradesText);
+    assert.strictEqual(stu2TradesJson.trades.length, 1);
+    assert.strictEqual(stu2TradesJson.trades[0].ticket, '66998877');
+    assert.strictEqual(stu2TradesJson.trades[0].notes, null, 'Close Parent #88112233 must sanitize to null');
+    assert.ok(!stu2TradesText.includes('88112233'));
+    assert.ok(!stu2TradesText.includes('55112233'));
+
+    // 1e. GET /api/v1/bridge/my-logs (Student1 vs Student2 vs Mentor vs Admin + 403 on /logs)
+    const stuForbiddenLogsRes = await fetch(`${baseUrl}/api/v1/bridge/logs`, {
+      headers: { Authorization: 'Bearer jwt-trader' },
+    });
+    assert.strictEqual(stuForbiddenLogsRes.status, 403, 'Students must be forbidden from /api/v1/bridge/logs');
+
+    const stu1LogsRes = await fetch(`${baseUrl}/api/v1/bridge/my-logs`, {
+      headers: { Authorization: 'Bearer jwt-trader' },
+    });
+    assert.strictEqual(stu1LogsRes.status, 200);
+    const stu1LogsText = await stu1LogsRes.text();
+    const stu1LogsJson = JSON.parse(stu1LogsText);
+    assert.strictEqual(stu1LogsJson.logs.length, 4, 'Student1 sees only own child ACK, own balance pause, own terminal connect, own lot update');
+    assert.ok(stu1LogsJson.logs.every((l: any) => l.ticket !== '88112233' && l.ticket !== '66998877'));
+    assert.ok(!stu1LogsText.includes('88112233'), 'Parent ticket must never appear in student1 /my-logs');
+    assert.ok(!stu1LogsText.includes('2.5'), 'Parent lots must never appear in student1 /my-logs');
+    assert.ok(!stu1LogsText.includes('2 active child'), 'Follower counts must never appear in student1 /my-logs');
+    assert.ok(!stu1LogsText.includes(otherChildAccId), 'Student2 child ID must never appear in student1 /my-logs');
+    assert.ok(!stu1LogsText.includes('$14.50') && !stu1LogsText.includes('$35.00'), 'Raw balances must never appear in student1 /my-logs');
+    assert.ok(!stu1LogsText.includes('ICMarketsSC-Demo') && !stu1LogsText.includes('XMGlobal-MT5'), 'Broker server strings must never appear in student1 /my-logs');
+    assert.ok(!stu1LogsText.includes('99001122') && !stu1LogsText.includes('77001122'), 'Account numbers must not appear in student1 /my-logs');
+    assert.ok(!stu1LogsText.includes('66998877'), 'Student2 child ticket must never appear in student1 /my-logs');
+
+    const stu2LogsRes = await fetch(`${baseUrl}/api/v1/bridge/my-logs`, {
+      headers: { Authorization: 'Bearer jwt-other' },
+    });
+    assert.strictEqual(stu2LogsRes.status, 200);
+    const stu2LogsText = await stu2LogsRes.text();
+    const stu2LogsJson = JSON.parse(stu2LogsText);
+    assert.strictEqual(stu2LogsJson.logs.length, 2, 'Student2 sees only Student2 child ACK and Student2 balance pause');
+    assert.ok(!stu2LogsText.includes('88112233'), 'Parent ticket must never appear in student2 /my-logs');
+    assert.ok(!stu2LogsText.includes('55112233'), 'Student1 child ticket must never appear in student2 /my-logs');
+    assert.ok(!stu2LogsText.includes(childAccId), 'Student1 child ID must never appear in student2 /my-logs');
+    assert.ok(!stu2LogsText.includes(assignId), 'Student1 assignment ID must never appear in student2 /my-logs');
+
+    const mentorLogsRes = await fetch(`${baseUrl}/api/v1/bridge/my-logs`, {
+      headers: { Authorization: 'Bearer jwt-mentor' },
+    });
+    assert.strictEqual(mentorLogsRes.status, 200);
+    const mentorLogsJson = await mentorLogsRes.json();
+    assert.ok(
+      mentorLogsJson.logs.some((l: any) => l.eventType === 'BRIDGE_PARENT_TRADE_OPEN' && l.ticket === '88112233'),
+      'Mentor retains access to parent-ticketed sync logs'
+    );
+
+    const adminLogsRes = await fetch(`${baseUrl}/api/v1/bridge/logs`, {
+      headers: { Authorization: 'Bearer jwt-admin' },
+    });
+    assert.strictEqual(adminLogsRes.status, 200);
+    const adminLogsJson = await adminLogsRes.json();
+    assert.strictEqual(adminLogsJson.logs.length, state.bridge_sync_logs.length, 'Admin retains access to all bridge logs');
+
+    // 1f. GET /api/v1/bridge/trader/invitations (no mentor email fallback) & cross-student mutations
+    const stu1InvRes = await fetch(`${baseUrl}/api/v1/bridge/trader/invitations`, {
+      headers: { Authorization: 'Bearer jwt-trader' },
+    });
+    assert.strictEqual(stu1InvRes.status, 200);
+    const stu1InvJson = await stu1InvRes.json();
+    assert.strictEqual(stu1InvJson.invitations.length, 1);
+    assert.strictEqual(stu1InvJson.invitations[0].mentorName, 'Gold Master Mentor');
+
+    const stu2InvRes = await fetch(`${baseUrl}/api/v1/bridge/trader/invitations`, {
+      headers: { Authorization: 'Bearer jwt-other' },
+    });
+    assert.strictEqual(stu2InvRes.status, 200);
+    const stu2InvText = await stu2InvRes.text();
+    const stu2InvJson = JSON.parse(stu2InvText);
+    assert.strictEqual(stu2InvJson.invitations.length, 1);
+    assert.strictEqual(stu2InvJson.invitations[0].mentorName, 'Verified Mentor', 'Blank mentor full_name must fall back to Verified Mentor, never email');
+    assert.ok(!stu2InvText.includes('unnamed-mentor-secret@tradesync.local'));
+
+    // Cross-student mutation rejection
+    const crossStatusRes = await fetch(`${baseUrl}/api/v1/bridge/assignments/${assignId}/status`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-other', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'paused' }),
+    });
+    assert.strictEqual(crossStatusRes.status, 403, 'Student2 cannot mutate Student1 assignment status');
+
+    const crossLotRes = await fetch(`${baseUrl}/api/v1/bridge/assignments/${assignId}/lot-settings`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-other', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ copyMode: 'parent_lot' }),
+    });
+    assert.strictEqual(crossLotRes.status, 403, 'Student2 cannot mutate Student1 assignment lot settings');
+
+    // BridgeStore ACK trade sync sanitizes child trades.notes while preserving bridge_instructions.comment
+    const testBridgeStore = BridgeStore.getInstance();
+    const ackInstId = 'inst-ack-notes-test';
+    state.bridge_instructions.push({
+      id: ackInstId,
+      idempotency_key: `99112233_${childAccId}_OPEN`,
+      action: 'OPEN',
+      child_account_id: childAccId,
+      parent_account_id: parentAccId,
+      parent_ticket: '99112233',
+      symbol: 'XAUUSD',
+      order_type: 'BUY',
+      lots: 0.2,
+      comment: 'Gold Copy (M#99112233)',
+      status: 'IN_FLIGHT',
+      retry_count: 0,
+      created_at: nowIso,
+    });
+    state.trade_mappings.push({
+      id: crypto.randomUUID(),
+      parent_trade_ticket: '99112233',
+      child_trade_ticket: null,
+      parent_account_id: parentAccId,
+      child_account_id: childAccId,
+      symbol: 'XAUUSD',
+      order_type: 'BUY',
+      parent_lots: 1.0,
+      child_lots: 0.2,
+      open_time: nowIso,
+      status: 'PENDING',
+      retry_count: 0,
+    });
+    const ackRes = await testBridgeStore.acknowledgeInstruction(
+      childAccId,
+      { instructionId: ackInstId, status: 'EXECUTED', childTicket: '55990011', fillPrice: 2660.1, executionLatencyMs: 29 },
+      mockSupabase
+    );
+    assert.strictEqual(ackRes.success, true);
+    const syncedChildTrade = state.trades.find((t) => t.ticket === '55990011');
+    assert.ok(syncedChildTrade, 'ACK should sync child trade into public.trades');
+    assert.strictEqual(syncedChildTrade.notes, 'Gold Copy', 'Synced child trade.notes must remove (M#...)');
+    assert.strictEqual(syncedChildTrade.parent_ticket, '99112233', 'Internal parent_ticket remains preserved for DB reconciliation');
+    const preservedInst = state.bridge_instructions.find((i) => i.id === ackInstId);
+    assert.strictEqual(preservedInst?.comment, 'Gold Copy (M#99112233)', 'EA instruction comment preserves M# tag');
+
+    // Verify client helpers handle redacted student responses cleanly without 'undefined' or parent leakage
+    const rebuilt = buildCloudTrades(
+      [{ id: 't-raw', ticket: '55112233', account_id: childAccId, parent_ticket: '88112233', symbol: 'XAUUSD', type: 'BUY', volume: 0.2, open_price: 2650, status: 'OPEN', notes: 'Gold Copy (M#88112233)' }],
+      stuMapJson.mappings,
+      { studentSafe: true }
+    );
     assert.strictEqual(rebuilt.length, 1);
     assert.strictEqual(rebuilt[0].ticket, '55112233');
-    const redactedPendingMap = { ...stuMapJson.mappings[0], childTradeTicket: '0' };
-    const rebuiltPending = buildCloudTrades([], [redactedPendingMap]);
-    assert.ok(!String(rebuiltPending[0].ticket).includes('undefined'));
+    assert.strictEqual(rebuilt[0].comment, 'Gold Copy');
+    assert.strictEqual(rebuilt[0].parentTicket, undefined);
+
+    const leakedMappingFallback = buildCloudTrades(
+      [],
+      [{ ...stuMapJson.mappings[0], id: 'map-leak-1', childTradeTicket: '0', parentTradeTicket: '88112233' }],
+      { studentSafe: true }
+    );
+    assert.strictEqual(leakedMappingFallback[0].ticket, 'map-map-leak', 'buildCloudTrades must never fall back to parentTradeTicket');
+    assert.ok(!String(leakedMappingFallback[0].ticket).includes('88112233'));
+
+    assert.deepStrictEqual(
+      buildCloudNotifications(mentorLogsJson.logs, 'trader'),
+      [],
+      'buildCloudNotifications must return [] for trader role'
+    );
+    assert.ok(
+      buildCloudNotifications(mentorLogsJson.logs, 'mentor').length >= 1,
+      'buildCloudNotifications continues working for mentor/admin'
+    );
+    assert.strictEqual(sanitizeTradeComment('Close Parent #88112233'), undefined);
+    assert.strictEqual(mapDbTradeToTrade({ id: 't-local', ticket: '55112233', account_id: childAccId, symbol: 'XAUUSD', type: 'BUY', volume: 0.2, open_price: 2650, status: 'OPEN', notes: 'TS-COPY:#88112233' }, { studentSafe: true }).comment, undefined);
+
     const mappedLinks = mapAssignmentsToLinks(stuMyAccJson.assignments, stuMyAccJson.profiles, stuMapJson.mappings, []);
     assert.strictEqual(mappedLinks[0].totalTradesCopied, 1);
 
-    console.log('[PASS] FIX 1: Student API privacy enforced across all 4 bridge endpoints & preserved for Mentor/Admin.');
+    console.log('[PASS] FIX 1: Student API privacy enforced across all bridge endpoints (/directory, /my-accounts, /mappings, /trades, /my-logs, /trader/invitations) & preserved for Mentor/Admin.');
 
     // =========================================================================
     // FIX 2: Student Lot-Settings Backend Enforcement
@@ -586,7 +1011,54 @@ async function runTests() {
       assert.strictEqual(okJson.assignment.sync_sl_tp, true);
       assert.strictEqual(okJson.assignment.symbol_prefix, '');
       assert.strictEqual(okJson.assignment.symbol_suffix, '');
+      assert.strictEqual(okJson.assignment.parent_account_id, undefined, 'lot-settings must strip parent_account_id for students');
+      assert.strictEqual(okJson.assignment.suspended_by, undefined, 'lot-settings must strip suspended_by for students');
     }
+
+    // Verify assignment status, join, and invitation respond strip parent_account_id & suspended_by for students
+    const stuStatusRes = await fetch(`${baseUrl}/api/v1/bridge/assignments/${assignId}/status`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-trader', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'paused' }),
+    });
+    assert.strictEqual(stuStatusRes.status, 200);
+    const stuStatusJson = await stuStatusRes.json();
+    assert.strictEqual(stuStatusJson.assignment.parent_account_id, undefined, 'status mutation must strip parent_account_id for students');
+    assert.strictEqual(stuStatusJson.assignment.suspended_by, undefined, 'status mutation must strip suspended_by for students');
+
+    const stuJoinRes = await fetch(`${baseUrl}/api/v1/bridge/assignments/join`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-other', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        inviteCodeOrMentorId: `TS-${mentorId.slice(0, 8).toUpperCase()}`,
+        childAccountId: otherChildAccId,
+        lotSettings: { copyMode: 'parent_lot' },
+      }),
+    });
+    assert.strictEqual(stuJoinRes.status, 200);
+    const stuJoinJson = await stuJoinRes.json();
+    assert.strictEqual(stuJoinJson.assignment.parent_account_id, undefined, 'join mutation must strip parent_account_id for students');
+    assert.strictEqual(stuJoinJson.assignment.suspended_by, undefined, 'join mutation must strip suspended_by for students');
+
+    const stuInviteRespondRes = await fetch(`${baseUrl}/api/v1/bridge/trader/invitations/${inviteId}/respond`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-trader', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decision: 'accept', childAccountId: childAccId }),
+    });
+    assert.strictEqual(stuInviteRespondRes.status, 200);
+    const stuInviteRespondJson = await stuInviteRespondRes.json();
+    assert.strictEqual(stuInviteRespondJson.assignment.parent_account_id, undefined, 'invitation respond must strip parent_account_id for students');
+    assert.strictEqual(stuInviteRespondJson.assignment.suspended_by, undefined, 'invitation respond must strip suspended_by for students');
+
+    // Mentor retains parent_account_id on status mutation
+    const mentorStatusRes = await fetch(`${baseUrl}/api/v1/bridge/assignments/${assignId}/status`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-mentor', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'paused' }),
+    });
+    assert.strictEqual(mentorStatusRes.status, 200);
+    const mentorStatusJson = await mentorStatusRes.json();
+    assert.strictEqual(mentorStatusJson.assignment.parent_account_id, parentAccId, 'Mentor retains parent_account_id on assignment response');
 
     // Also verify /api/v1/bridge/accounts/register and /api/v1/bridge/assignments/join enforce student restrictions
     const regAttack = await fetch(`${baseUrl}/api/v1/bridge/accounts/register`, {
@@ -615,7 +1087,7 @@ async function runTests() {
     });
     assert.strictEqual(joinAttack.status, 400);
 
-    // Admin retains unrestricted full 12-control access
+    // Admin retains unrestricted full 12-control access & full assignment fields
     const adminLotRes = await fetch(lotUrl, {
       method: 'POST',
       headers: { Authorization: 'Bearer jwt-admin', 'Content-Type': 'application/json' },
@@ -639,8 +1111,9 @@ async function runTests() {
     assert.strictEqual(adminLotJson.assignment.sync_sl_tp, false);
     assert.strictEqual(adminLotJson.assignment.symbol_prefix, 'fx.');
     assert.strictEqual(adminLotJson.assignment.symbol_suffix, '.pro');
+    assert.strictEqual(adminLotJson.assignment.parent_account_id, parentAccId);
 
-    console.log('[PASS] FIX 2: Student lot-settings direct API bypasses blocked (400), broker volume limits enforced, Admin access preserved.');
+    console.log('[PASS] FIX 2: Student lot-settings direct API bypasses blocked (400), broker volume limits enforced, assignment responses scrubbed, Admin/Mentor access preserved.');
 
     // =========================================================================
     // FIX 3: Student Registration UI & Client Payload Guards
@@ -681,7 +1154,20 @@ async function runTests() {
       'AppContext must send only student-permitted lot payload for non-admin callers'
     );
 
-    console.log('[PASS] FIX 3: Student registration UI removes Parent Mentor dropdown and Lot Copy Mode selector while preserving Admin/Mentor flows.');
+    const copiedTradesSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src/components/trader/CopiedTradesTable.tsx'),
+      'utf-8'
+    );
+    assert.ok(
+      appCtxSrc.includes("else if (isTraderCaller) {\n          setNotifications([]);"),
+      'AppContext must never fall back to syncLog notifications for trader callers'
+    );
+    assert.ok(
+      copiedTradesSrc.includes('sanitizeTradeComment(t.comment)'),
+      'CopiedTradesTable must sanitize searchable comments'
+    );
+
+    console.log('[PASS] FIX 3: Student registration UI, notifications fallback, and searchable trade comments verified.');
     console.log('\nALL P0 STUDENT PRIVACY & LOT ENFORCEMENT TESTS PASSED.');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

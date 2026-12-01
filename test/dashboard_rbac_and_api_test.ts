@@ -345,6 +345,7 @@ async function runTests() {
     ],
     bridge_sync_logs: [
       { id: 'log-1', event_type: 'BRIDGE_OPEN_QUEUED', level: 'info', details: 'Copied #1001', ticket: '1001', created_at: nowIso },
+      { id: 'log-1-child', event_type: 'BROKER_ACK_EXECUTED', level: 'success', details: 'Receiver reported EXECUTED for parent ticket #1001 -> child #2001. Latency: 35ms.', ticket: '2001', created_at: nowIso },
       { id: 'log-2', event_type: 'ADMIN_AUDIT', level: 'warn', details: 'Secret admin event', ticket: null, created_at: nowIso },
       { id: 'log-3', event_type: 'BRIDGE_OPEN_QUEUED', level: 'info', details: 'Other tenant ticket', ticket: '9999', created_at: nowIso },
     ],
@@ -498,8 +499,16 @@ async function runTests() {
     });
     assert.strictEqual(traderLogsRes.status, 200);
     const traderLogsJson: any = await traderLogsRes.json();
-    assert.strictEqual(traderLogsJson.logs.length, 1, 'Trader only sees sync logs for their own ticket 1001');
-    assert.strictEqual(traderLogsJson.logs[0].ticket, '1001');
+    assert.strictEqual(traderLogsJson.logs.length, 1, 'Trader only sees sync logs for their own child ticket 2001 (never parent ticket 1001)');
+    assert.strictEqual(traderLogsJson.logs[0].ticket, '2001');
+    assert.ok(!String(traderLogsJson.logs[0].details).includes('1001'), 'Student sync log details must scrub parent ticket 1001');
+
+    const mentorLogsRes = await fetch(`${baseUrl}/api/v1/bridge/my-logs`, {
+      headers: { Authorization: 'Bearer jwt-mentor' },
+    });
+    assert.strictEqual(mentorLogsRes.status, 200);
+    const mentorLogsJson: any = await mentorLogsRes.json();
+    assert.strictEqual(mentorLogsJson.logs.length, 2, 'Mentor retains visibility into both parent and child sync logs');
 
     const adminLogsRes = await fetch(`${baseUrl}/api/v1/bridge/logs`, {
       headers: { Authorization: 'Bearer jwt-admin' },

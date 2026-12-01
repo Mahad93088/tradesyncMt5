@@ -46,8 +46,28 @@ export function mapServerAccountToMT5Account(acc: any): MT5Account {
   };
 }
 
-export function mapDbTradeToTrade(t: any): Trade {
+export function sanitizeTradeComment(notes: unknown): string | undefined {
+  if (typeof notes !== 'string') return undefined;
+  const cleaned = notes
+    .replace(/\(\s*M#\s*\d+\s*\)/gi, '')
+    .replace(/\bMaster\s*M#\s*\d+\b/gi, '')
+    .replace(/\bM#\s*\d+\b/gi, '')
+    .replace(/\bTS-COPY\s*:?\s*#?\s*\d+\b/gi, '')
+    .replace(/\b(?:Partial\s+Close|Full\s+Close|Close|Modify)\s+Parent\s*#?\s*\d+\b/gi, '')
+    .replace(/\bParent\s+(?:trade|ticket)\s*#?\s*\d+\b/gi, '')
+    .replace(/\bParent\s*#\s*\d+\b/gi, '')
+    .replace(/\bparent_ticket\s*[:=]\s*\d+\b/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/^[\s\-:|,/]+|[\s\-:|,/]+$/g, '')
+    .trim();
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+export function mapDbTradeToTrade(t: any, options?: { studentSafe?: boolean }): Trade {
   const isRealized = t.is_realized !== undefined ? Boolean(t.is_realized) : t.profit != null;
+  const rawReason = typeof t.rejection_reason === 'string' && t.rejection_reason.trim().length > 0
+    ? t.rejection_reason
+    : undefined;
   return {
     id: t.id,
     ticket: String(t.ticket),
@@ -65,10 +85,14 @@ export function mapDbTradeToTrade(t: any): Trade {
     openTime: t.open_time || t.created_at || new Date().toISOString(),
     closeTime: t.close_time || undefined,
     status: t.status || 'OPEN',
-    comment: t.notes || undefined,
-    parentTicket: t.parent_ticket != null ? String(t.parent_ticket) : undefined,
+    comment: sanitizeTradeComment(t.notes),
+    parentTicket: options?.studentSafe
+      ? undefined
+      : t.parent_ticket != null
+      ? String(t.parent_ticket)
+      : undefined,
     executionStatus: t.execution_status || undefined,
-    rejectionReason: t.rejection_reason || undefined,
+    rejectionReason: rawReason ? sanitizeTradeComment(rawReason) || 'Execution could not be completed.' : undefined,
     isRealized,
     commission: t.commission != null ? Number(t.commission) : undefined,
     swap: t.swap != null ? Number(t.swap) : undefined,
@@ -77,8 +101,12 @@ export function mapDbTradeToTrade(t: any): Trade {
   };
 }
 
-export function buildCloudTrades(dbTradesRaw: any[], mappingsList: TradeMapping[]): Trade[] {
-  const realTrades = (dbTradesRaw || []).map(mapDbTradeToTrade);
+export function buildCloudTrades(
+  dbTradesRaw: any[],
+  mappingsList: TradeMapping[],
+  options?: { studentSafe?: boolean }
+): Trade[] {
+  const realTrades = (dbTradesRaw || []).map((t) => mapDbTradeToTrade(t, options));
   const existingKeys = new Set(realTrades.map((t) => `${t.accountId}:${String(t.ticket)}`));
 
   const fallbackTrades: Trade[] = [];
@@ -87,8 +115,6 @@ export function buildCloudTrades(dbTradesRaw: any[], mappingsList: TradeMapping[
     const ticketVal =
       m.childTradeTicket && m.childTradeTicket !== '0' && m.childTradeTicket !== 0
         ? String(m.childTradeTicket)
-        : m.parentTradeTicket != null
-        ? String(m.parentTradeTicket)
         : `map-${String(m.id || '').slice(0, 8)}`;
     const key = `${m.childAccountId}:${ticketVal}`;
     if (existingKeys.has(key)) continue;
@@ -361,6 +387,9 @@ export function buildCloudAuditLogs(logs: SyncLog[]): AuditLog[] {
 }
 
 export function buildCloudNotifications(logs: SyncLog[], userRole: UserRole): PlatformNotification[] {
+  if (userRole === 'trader') {
+    return [];
+  }
   return (logs || [])
     .filter((l) => l.level === 'error' || l.level === 'warn' || l.eventType.startsWith('ADMIN_'))
     .slice(0, 15)
