@@ -29,7 +29,9 @@ import {
   INITIAL_SYSTEM_HEALTH,
   INITIAL_NOTIFICATIONS,
 } from '../src/data/mockData.js';
-import { STANDARD_DEMO_ACCOUNTS } from '../src/services/mt5AdminService.js';
+import { STANDARD_DEMO_ACCOUNTS, mt5AdminService } from '../src/services/mt5AdminService.js';
+import { supabaseDataService } from '../src/services/supabaseDataService.js';
+import { sanitizeAssignmentForStudent, sanitizeTradeRowForStudent } from '../src/server/studentPrivacy.js';
 
 interface DbState {
   profiles: Record<string, any>[];
@@ -603,6 +605,7 @@ async function runTests() {
         ticket: '55112233',
         account_id: childAccId,
         parent_ticket: '88112233',
+        mapping_id: 'map_secret_s1',
         symbol: 'XAUUSD',
         type: 'BUY',
         volume: 0.2,
@@ -610,6 +613,7 @@ async function runTests() {
         profit: 36.02,
         status: 'OPEN',
         notes: 'TradeSync Copy (M#88112233)',
+        rejection_reason: `Margin shortfall on Parent #88112233 (${parentAccId})`,
         open_time: nowIso,
       },
       {
@@ -1506,6 +1510,274 @@ async function runTests() {
     }
 
     console.log('[PASS] FIX 4: Cloud Mode simulation/localStorage guards enforced and Local Demo Mode preserved.');
+
+    // =========================================================================
+    // FIX 5: PDF Point 10 Phase 1 Application Code Prerequisites
+    // =========================================================================
+
+    // 5a. Account-scoped GET /api/v1/bridge/trades?accountId=... RBAC + privacy
+    const unauthAcctTradesRes = await fetch(`${baseUrl}/api/v1/bridge/trades?accountId=${childAccId}`);
+    assert.strictEqual(unauthAcctTradesRes.status, 401, 'Unauthenticated account trades request must return 401');
+
+    const badUuidTradesRes = await fetch(`${baseUrl}/api/v1/bridge/trades?accountId=not-a-uuid`, {
+      headers: { Authorization: 'Bearer jwt-trader' },
+    });
+    assert.strictEqual(badUuidTradesRes.status, 400, 'Malformed accountId query must return 400');
+
+    const stuOwnAcctTradesRes = await fetch(`${baseUrl}/api/v1/bridge/trades?accountId=${childAccId}`, {
+      headers: { Authorization: 'Bearer jwt-trader' },
+    });
+    assert.strictEqual(stuOwnAcctTradesRes.status, 200);
+    const stuOwnAcctTradesText = await stuOwnAcctTradesRes.text();
+    const stuOwnAcctTradesJson = JSON.parse(stuOwnAcctTradesText);
+    assert.strictEqual(stuOwnAcctTradesJson.trades.length, 2);
+    const stuTrade55 = stuOwnAcctTradesJson.trades.find((t: any) => t.ticket === '55112233');
+    assert.ok(stuTrade55);
+    assert.strictEqual(stuTrade55.notes, 'TradeSync Copy');
+    assert.ok(stuOwnAcctTradesJson.trades.every((t: any) => t.parent_ticket === undefined), 'parent_ticket must be stripped');
+    assert.ok(stuOwnAcctTradesJson.trades.every((t: any) => t.mapping_id === undefined), 'mapping_id must be stripped');
+    assert.ok(!stuOwnAcctTradesText.includes('88112233'), 'Parent ticket must not appear in scoped student trades');
+    assert.ok(!stuOwnAcctTradesText.includes('99112233'), 'ACK parent ticket must not appear in scoped student trades');
+    assert.ok(!stuOwnAcctTradesText.includes('map_secret_s1'), 'mapping_id must not appear in scoped student trades');
+    assert.ok(!stuOwnAcctTradesText.includes(parentAccId), 'Parent account UUID must not appear in rejection_reason');
+
+    const stuCrossAcctTradesRes = await fetch(`${baseUrl}/api/v1/bridge/trades?accountId=${otherChildAccId}`, {
+      headers: { Authorization: 'Bearer jwt-trader' },
+    });
+    assert.strictEqual(stuCrossAcctTradesRes.status, 403, 'Student must be blocked from reading another student account trades');
+
+    const stuParentAcctTradesRes = await fetch(`${baseUrl}/api/v1/bridge/trades?accountId=${parentAccId}`, {
+      headers: { Authorization: 'Bearer jwt-trader' },
+    });
+    assert.strictEqual(stuParentAcctTradesRes.status, 403, 'Student must be blocked from reading mentor parent account trades');
+
+    const mentorParentAcctTradesRes = await fetch(`${baseUrl}/api/v1/bridge/trades?accountId=${parentAccId}`, {
+      headers: { Authorization: 'Bearer jwt-mentor' },
+    });
+    assert.strictEqual(mentorParentAcctTradesRes.status, 200);
+    const mentorParentAcctTradesJson = await mentorParentAcctTradesRes.json();
+    assert.strictEqual(mentorParentAcctTradesJson.trades.length, 1);
+    assert.strictEqual(mentorParentAcctTradesJson.trades[0].ticket, '88112233');
+
+    const mentorChildAcctTradesRes = await fetch(`${baseUrl}/api/v1/bridge/trades?accountId=${childAccId}`, {
+      headers: { Authorization: 'Bearer jwt-mentor' },
+    });
+    assert.strictEqual(mentorChildAcctTradesRes.status, 200);
+    const mentorChildAcctTradesJson = await mentorChildAcctTradesRes.json();
+    assert.strictEqual(mentorChildAcctTradesJson.trades.length, 2);
+    assert.ok(mentorChildAcctTradesJson.trades.some((t: any) => t.ticket === '55112233'));
+
+    const unownedChildId = crypto.randomUUID();
+    state.mt5_accounts.push({
+      id: unownedChildId,
+      user_id: crypto.randomUUID(),
+      account_number: '77999999',
+      broker_name: 'Demo Broker',
+      broker_server: 'Demo-Server',
+      account_role: 'child',
+      account_type: 'demo',
+      balance: 1000,
+      equity: 1000,
+      margin: 0,
+      free_margin: 1000,
+      currency: 'USD',
+      leverage: 100,
+      connection_status: 'connected',
+      last_sync: nowIso,
+      auto_trading_enabled: true,
+    });
+    const mentorUnassignedRes = await fetch(`${baseUrl}/api/v1/bridge/trades?accountId=${unownedChildId}`, {
+      headers: { Authorization: 'Bearer jwt-mentor' },
+    });
+    assert.strictEqual(mentorUnassignedRes.status, 403, 'Mentor must be blocked from unassigned child account trades');
+
+    const adminChildAcctTradesRes = await fetch(`${baseUrl}/api/v1/bridge/trades?accountId=${childAccId}`, {
+      headers: { Authorization: 'Bearer jwt-admin' },
+    });
+    assert.strictEqual(adminChildAcctTradesRes.status, 200);
+    const adminChildAcctTradesJson = await adminChildAcctTradesRes.json();
+    const adminTrade55 = adminChildAcctTradesJson.trades.find((t: any) => t.ticket === '55112233');
+    assert.strictEqual(adminTrade55?.mapping_id, 'map_secret_s1', 'Admin retains full mapping_id visibility');
+
+    // 5b. mt5AdminService.getAccountTrades Cloud Mode + Local Demo Mode
+    const svcStuTrades = await mt5AdminService.getAccountTrades(childAccId, true, [], {
+      accessToken: 'jwt-trader',
+      apiBaseUrl: baseUrl,
+    });
+    assert.strictEqual(svcStuTrades.length, 2);
+    const svcStuTrade55 = svcStuTrades.find((t) => t.ticket === '55112233');
+    assert.ok(svcStuTrade55);
+    assert.strictEqual(svcStuTrade55.dataSource, 'supabase');
+    assert.strictEqual(svcStuTrade55.notes, 'TradeSync Copy');
+    assert.ok(!JSON.stringify(svcStuTrades).includes('88112233'), 'mt5AdminService.getAccountTrades must never expose parent ticket to student');
+    assert.ok(!JSON.stringify(svcStuTrades).includes('99112233'), 'mt5AdminService.getAccountTrades must never expose ACK parent ticket to student');
+    assert.ok(!JSON.stringify(svcStuTrades).includes('map_secret_s1'), 'mt5AdminService.getAccountTrades must never expose mapping_id to student');
+    assert.ok(!JSON.stringify(svcStuTrades).includes(parentAccId), 'mt5AdminService.getAccountTrades must never expose parentAccountId');
+
+    const svcStuCrossTrades = await mt5AdminService.getAccountTrades(
+      otherChildAccId,
+      true,
+      [
+        {
+          id: 'demo-fallback-leak',
+          ticket: 999999,
+          accountId: otherChildAccId,
+          symbol: 'EURUSD',
+          type: 'BUY',
+          lots: 1,
+          openPrice: 1.1,
+          currentPrice: 1.1,
+          profit: 10,
+          openTime: nowIso,
+          status: 'OPEN',
+        },
+      ],
+      { accessToken: 'jwt-trader', apiBaseUrl: baseUrl }
+    );
+    assert.strictEqual(svcStuCrossTrades.length, 0, 'Cloud Mode getAccountTrades must return [] on forbidden account and never fall back to demoTrades');
+
+    const svcMentorParentTrades = await mt5AdminService.getAccountTrades(parentAccId, true, [], {
+      accessToken: 'jwt-mentor',
+      apiBaseUrl: baseUrl,
+    });
+    assert.strictEqual(svcMentorParentTrades.length, 1);
+    assert.strictEqual(svcMentorParentTrades[0].ticket, '88112233');
+
+    const svcAdminChildTrades = await mt5AdminService.getAccountTrades(childAccId, true, [], {
+      accessToken: 'jwt-admin',
+      apiBaseUrl: baseUrl,
+    });
+    assert.strictEqual(svcAdminChildTrades.length, 2);
+
+    const svcLocalTrades = await mt5AdminService.getAccountTrades('demo_acc_1', false, [
+      {
+        id: 'local-t-1',
+        ticket: 123456,
+        accountId: 'demo_acc_1',
+        symbol: 'XAUUSD',
+        type: 'BUY',
+        lots: 0.1,
+        openPrice: 2650,
+        currentPrice: 2652,
+        profit: 20,
+        openTime: nowIso,
+        status: 'OPEN',
+      },
+    ]);
+    assert.strictEqual(svcLocalTrades.length, 1);
+    assert.strictEqual(svcLocalTrades[0].dataSource, 'demo_harness');
+
+    // 5c. Legacy supabaseDataService direct browser trade methods disabled & static checks
+    const disabledGetTrades = await supabaseDataService.getTrades();
+    assert.strictEqual(disabledGetTrades.data, null);
+    assert.ok(disabledGetTrades.error?.toLowerCase().includes('disabled'));
+
+    const disabledAddTrade = await supabaseDataService.addTrade({} as any);
+    assert.strictEqual(disabledAddTrade.data, null);
+    assert.ok(disabledAddTrade.error?.toLowerCase().includes('disabled'));
+
+    const disabledCloseTrade = await supabaseDataService.closeTrade('t1', 1.1, 10);
+    assert.strictEqual(disabledCloseTrade.data, null);
+    assert.ok(disabledCloseTrade.error?.toLowerCase().includes('disabled'));
+
+    const adminSvcFile = fs.readFileSync(path.resolve(process.cwd(), 'src/services/mt5AdminService.ts'), 'utf8');
+    const dataSvcFile = fs.readFileSync(path.resolve(process.cwd(), 'src/services/supabaseDataService.ts'), 'utf8');
+    assert.strictEqual(adminSvcFile.includes(".from('trades')"), false, 'mt5AdminService must not directly query Supabase trades table');
+    assert.strictEqual(dataSvcFile.includes(".from('trades')"), false, 'supabaseDataService must not directly query or write Supabase trades table');
+    assert.strictEqual(dataSvcFile.includes(".from('mentor_assignments')"), false, 'supabaseDataService must not directly query mentor_assignments table');
+
+    // 5d. Suspension reason PII removal & audit attribution preservation
+    const suspTargetId = crypto.randomUUID();
+    const suspChildId = crypto.randomUUID();
+    const suspAssignId = crypto.randomUUID();
+    state.profiles.push({
+      id: suspTargetId,
+      email: 'suspend.target@tradesync.local',
+      full_name: 'Suspend Target',
+      role: 'trader',
+      status: 'active',
+    });
+    state.mt5_accounts.push({
+      id: suspChildId,
+      user_id: suspTargetId,
+      account_number: '77888888',
+      broker_name: 'Demo Broker',
+      broker_server: 'Demo-Server',
+      account_role: 'child',
+      account_type: 'demo',
+      balance: 1000,
+      equity: 1000,
+      margin: 0,
+      free_margin: 1000,
+      currency: 'USD',
+      leverage: 100,
+      connection_status: 'connected',
+      last_sync: nowIso,
+      auto_trading_enabled: true,
+    });
+    state.mentor_assignments.push({
+      id: suspAssignId,
+      mentor_id: mentorId,
+      trader_id: suspTargetId,
+      parent_account_id: parentAccId,
+      child_account_id: suspChildId,
+      status: 'active',
+      lot_mode: 'parent_lot',
+      lot_multiplier: 1.0,
+      fixed_lot: 0.1,
+      assigned_at: nowIso,
+    });
+
+    const suspendRes = await fetch(`${baseUrl}/api/admin/user-status`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer jwt-admin',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ targetUserId: suspTargetId, status: 'suspended' }),
+    });
+    assert.strictEqual(suspendRes.status, 200);
+    const updatedAssign = state.mentor_assignments.find((a) => a.id === suspAssignId);
+    assert.ok(updatedAssign);
+    assert.strictEqual(updatedAssign.status, 'suspended');
+    assert.strictEqual(updatedAssign.suspended_by, adminId, 'suspended_by attribution must remain intact');
+    assert.strictEqual(
+      updatedAssign.suspension_reason,
+      'Account status changed to suspended by administrator',
+      'suspension_reason must use neutral action text without admin email or UUID'
+    );
+    assert.ok(!String(updatedAssign.suspension_reason).includes('admin@tradesync.local'));
+    assert.ok(!String(updatedAssign.suspension_reason).includes(adminId));
+    assert.ok(
+      state.audit_logs.some((l) => l.action === 'ADMIN_USER_STATUS_CHANGED' && l.actor_id === adminId && l.target_id === suspTargetId),
+      'Authorized audit_logs attribution must be preserved'
+    );
+
+    const legacySanitizedAssign = sanitizeAssignmentForStudent({
+      id: suspAssignId,
+      parent_account_id: parentAccId,
+      suspended_by: adminId,
+      suspension_reason: `Account status changed to suspended by admin admin@tradesync.local`,
+    });
+    assert.strictEqual(legacySanitizedAssign.parent_account_id, undefined);
+    assert.strictEqual(legacySanitizedAssign.suspended_by, undefined);
+    assert.strictEqual(legacySanitizedAssign.suspension_reason, 'Account status changed to suspended by administrator');
+
+    const sanitizedTradeUnit = sanitizeTradeRowForStudent({
+      id: 't-u-1',
+      parent_ticket: '999888',
+      mapping_id: 'map_999888',
+      notes: 'Copy (M#999888)',
+      rejection_reason: `Blocked by Parent #999888 ${adminId} admin@tradesync.local`,
+    });
+    assert.strictEqual((sanitizedTradeUnit as any).parent_ticket, undefined);
+    assert.strictEqual((sanitizedTradeUnit as any).mapping_id, undefined);
+    assert.strictEqual(sanitizedTradeUnit.notes, 'Copy');
+    assert.ok(!String(sanitizedTradeUnit.rejection_reason).includes('999888'));
+    assert.ok(!String(sanitizedTradeUnit.rejection_reason).includes(adminId));
+    assert.ok(!String(sanitizedTradeUnit.rejection_reason).includes('admin@tradesync.local'));
+
+    console.log('[PASS] FIX 5: Phase 1 Point 10 trades migration, legacy disables & suspension PII scrubbing verified.');
     console.log('\nALL P0 STUDENT PRIVACY & LOT ENFORCEMENT TESTS PASSED.');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

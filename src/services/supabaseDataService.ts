@@ -65,68 +65,27 @@ export const supabaseDataService = {
   },
 
   // ==========================================
-  // Trades
+  // Trades (Direct browser access disabled)
   // ==========================================
   async getTrades(): Promise<{ data: DbTrade[] | null; error: string | null }> {
-    if (!isSupabaseConfigured()) {
-      return { data: null, error: 'Supabase is not configured' };
-    }
-
-    try {
-      const { data, error } = await supabase
-        .from('trades')
-        .select('*')
-        .order('open_time', { ascending: false });
-
-      if (error) return { data: null, error: error.message };
-      return { data: data as DbTrade[], error: null };
-    } catch (err: any) {
-      return { data: null, error: err.message || 'Error fetching trades' };
-    }
+    return {
+      data: null,
+      error: 'Direct browser reads from trades are disabled. Use authenticated /api/v1/bridge/trades endpoint.',
+    };
   },
 
-  async addTrade(trade: Omit<DbTrade, 'id' | 'created_at'>): Promise<{ data: DbTrade | null; error: string | null }> {
-    if (!isSupabaseConfigured()) {
-      return { data: null, error: 'Supabase is not configured' };
-    }
-
-    try {
-      const { data, error } = await supabase
-        .from('trades')
-        .insert([trade])
-        .select()
-        .single();
-
-      if (error) return { data: null, error: error.message };
-      return { data: data as DbTrade, error: null };
-    } catch (err: any) {
-      return { data: null, error: err.message || 'Error executing/recording trade' };
-    }
+  async addTrade(_trade: Omit<DbTrade, 'id' | 'created_at'>): Promise<{ data: DbTrade | null; error: string | null }> {
+    return {
+      data: null,
+      error: 'Direct browser insertion into trades is disabled. Trades are synchronized exclusively via the authenticated MT5 bridge.',
+    };
   },
 
-  async closeTrade(tradeId: string, closePrice: number, profit: number): Promise<{ data: DbTrade | null; error: string | null }> {
-    if (!isSupabaseConfigured()) {
-      return { data: null, error: 'Supabase is not configured' };
-    }
-
-    try {
-      const { data, error } = await supabase
-        .from('trades')
-        .update({
-          status: 'CLOSED',
-          close_price: closePrice,
-          profit,
-          close_time: new Date().toISOString(),
-        })
-        .eq('id', tradeId)
-        .select()
-        .single();
-
-      if (error) return { data: null, error: error.message };
-      return { data: data as DbTrade, error: null };
-    } catch (err: any) {
-      return { data: null, error: err.message || 'Error closing trade' };
-    }
+  async closeTrade(_tradeId: string, _closePrice: number, _profit: number): Promise<{ data: DbTrade | null; error: string | null }> {
+    return {
+      data: null,
+      error: 'Direct browser updates to trades are disabled. Trade closures are synchronized exclusively via the authenticated MT5 bridge.',
+    };
   },
 
   // ==========================================
@@ -159,7 +118,7 @@ export const supabaseDataService = {
   // ==========================================
   // Local Demo -> Supabase Cloud Data Migration Utility
   // ==========================================
-  async migrateLocalDataToCloud(userId: string): Promise<MigrationResult> {
+  async migrateLocalDataToCloud(_userId: string): Promise<MigrationResult> {
     const result: MigrationResult = {
       accountsMigrated: 0,
       tradesMigrated: 0,
@@ -176,52 +135,20 @@ export const supabaseDataService = {
       const savedAccountsRaw = localStorage.getItem('tradesync_mt5_accounts');
       const localAccounts: MT5Account[] = savedAccountsRaw ? JSON.parse(savedAccountsRaw) : [];
 
-      const accountIdMapping: Record<string, string> = {};
-
       for (const acc of localAccounts) {
         result.errors.push(
           `Account #${acc.accountNumber}: Direct browser insertion into mt5_accounts is disabled. Register Demo MT5 accounts via /api/v1/bridge/accounts/register so server-side Demo validation and terminal tokens are provisioned.`
         );
       }
 
-      // 2. Read trades from localStorage
+      // 2. Read trades from localStorage (direct browser writes disabled)
       const savedTradesRaw = localStorage.getItem('tradesync_trades');
       const localTrades: Trade[] = savedTradesRaw ? JSON.parse(savedTradesRaw) : [];
 
       for (const tr of localTrades) {
-        try {
-          const cloudAccountId = accountIdMapping[tr.accountId];
-          if (!cloudAccountId) continue; // Skip trades without an account
-
-          const { error } = await supabase
-            .from('trades')
-            .insert([{
-              account_id: cloudAccountId,
-              user_id: userId,
-              ticket: tr.ticket.toString(),
-              symbol: tr.symbol,
-              type: tr.type,
-              volume: tr.lots,
-              open_price: tr.openPrice,
-              close_price: tr.closePrice || null,
-              sl: tr.sl || null,
-              tp: tr.tp || null,
-              profit: tr.profit,
-              pips: 0.0,
-              status: tr.status,
-              open_time: tr.openTime || new Date().toISOString(),
-              close_time: tr.closeTime || null,
-              notes: tr.comment || 'Migrated from local storage',
-            }]);
-
-          if (error) {
-            result.errors.push(`Trade #${tr.ticket}: ${error.message}`);
-          } else {
-            result.tradesMigrated++;
-          }
-        } catch (e: any) {
-          result.errors.push(`Failed trade #${tr.ticket}: ${e.message}`);
-        }
+        result.errors.push(
+          `Trade #${tr.ticket}: Direct browser insertion into trades is disabled. Register Demo MT5 accounts via /api/v1/bridge/accounts/register so trades sync through the authenticated MT5 bridge.`
+        );
       }
 
       return result;
@@ -255,35 +182,30 @@ export const supabaseDataService = {
     }
 
     try {
-      // 1. Test Auth session ping
       const { error: sessionError } = await supabase.auth.getSession();
       const authOk = !sessionError;
 
-      // 2. Test Tables existence in PostgREST schema cache
-      const checkTable = async (tableName: string) => {
-        const { error } = await supabase.from(tableName).select('id').limit(1);
-        if (error && (error.code === 'PGRST205' || error.message.includes('Could not find the table'))) {
-          return false;
-        }
-        return true;
-      };
+      const res = await fetch('/api/supabase/verify');
+      if (!res.ok) {
+        return {
+          configured: true,
+          authOk,
+          tables: { profiles: false, mt5_accounts: false, trades: false, mentor_assignments: false },
+          error: `Verification endpoint returned HTTP ${res.status}`,
+        };
+      }
 
-      const [profiles, mt5_accounts, trades, mentor_assignments] = await Promise.all([
-        checkTable('profiles'),
-        checkTable('mt5_accounts'),
-        checkTable('trades'),
-        checkTable('mentor_assignments'),
-      ]);
-
+      const json: any = await res.json();
       return {
-        configured: true,
-        authOk,
+        configured: Boolean(json?.configured ?? true),
+        authOk: Boolean(json?.authentication?.ok ?? authOk),
         tables: {
-          profiles,
-          mt5_accounts,
-          trades,
-          mentor_assignments,
+          profiles: Boolean(json?.tables?.profiles?.exists),
+          mt5_accounts: Boolean(json?.tables?.mt5_accounts?.exists),
+          trades: Boolean(json?.tables?.trades?.exists),
+          mentor_assignments: Boolean(json?.tables?.mentor_assignments?.exists),
         },
+        error: json?.error,
       };
     } catch (err: any) {
       return {

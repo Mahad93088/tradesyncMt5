@@ -1573,48 +1573,72 @@ export const mt5AdminService = {
   async getAccountTrades(
     accountId: string,
     isCloudMode?: boolean,
-    demoTrades?: Trade[]
+    demoTrades?: Trade[],
+    options?: { accessToken?: string; apiBaseUrl?: string }
   ): Promise<AccountTradeItem[]> {
     const safeAccId = toValidUUID(accountId);
 
-    if (isCloudMode && isSupabaseConfigured() && isValidUUID(safeAccId)) {
-      try {
-        const { data, error } = await supabase
-          .from('trades')
-          .select('*')
-          .eq('account_id', safeAccId)
-          .order('open_time', { ascending: false })
-          .limit(100);
+    if (isCloudMode) {
+      if (!isValidUUID(safeAccId)) {
+        return [];
+      }
 
-        if (!error && data && data.length > 0) {
-          return data.map((t: any) => ({
-            id: t.id,
-            ticket: String(t.ticket || t.id.slice(0, 8)),
-            symbol: t.symbol,
-            type: t.type,
-            volume: Number(t.volume || 0),
-            openPrice: Number(t.open_price || 0),
-            closePrice: t.close_price ? Number(t.close_price) : undefined,
-            profit: t.profit != null ? Number(t.profit) : 0,
-            pips: t.pips != null ? Number(t.pips) : undefined,
-            commission: t.commission != null ? Number(t.commission) : undefined,
-            swap: t.swap != null ? Number(t.swap) : undefined,
-            isRealized: t.is_realized !== undefined ? Boolean(t.is_realized) : t.profit != null,
-            executionStatus: t.execution_status || undefined,
-            rejectionReason: t.rejection_reason || undefined,
-            status: t.status || 'OPEN',
-            openTime: t.open_time,
-            closeTime: t.close_time || undefined,
-            notes: t.notes || undefined,
-            dataSource: 'supabase',
-          }));
+      try {
+        let token = options?.accessToken || '';
+        if (!token) {
+          if (!isSupabaseConfigured()) {
+            return [];
+          }
+          const sessionCheck = await ensureValidSession();
+          if (!sessionCheck.valid || !sessionCheck.session?.access_token) {
+            return [];
+          }
+          token = sessionCheck.session.access_token;
         }
+
+        const baseUrl = (options?.apiBaseUrl || '').replace(/\/+$/, '');
+        const apiRes = await fetch(
+          `${baseUrl}/api/v1/bridge/trades?accountId=${encodeURIComponent(safeAccId)}`,
+          {
+            headers: {
+              Authorization: `Bearer ${token}`,
+            },
+          }
+        );
+
+        const parsed = await this.safeParseApiResponse(apiRes);
+        if (!parsed.ok || !parsed.data?.success || !Array.isArray(parsed.data?.trades)) {
+          return [];
+        }
+
+        return parsed.data.trades.map((t: any) => ({
+          id: t.id,
+          ticket: String(t.ticket || String(t.id || '').slice(0, 8)),
+          symbol: t.symbol,
+          type: t.type,
+          volume: Number(t.volume || 0),
+          openPrice: Number(t.open_price || 0),
+          closePrice: t.close_price != null ? Number(t.close_price) : undefined,
+          profit: t.profit != null ? Number(t.profit) : 0,
+          pips: t.pips != null ? Number(t.pips) : undefined,
+          commission: t.commission != null ? Number(t.commission) : undefined,
+          swap: t.swap != null ? Number(t.swap) : undefined,
+          isRealized: t.is_realized !== undefined ? Boolean(t.is_realized) : t.profit != null,
+          executionStatus: t.execution_status || undefined,
+          rejectionReason: t.rejection_reason || undefined,
+          status: t.status || 'OPEN',
+          openTime: t.open_time,
+          closeTime: t.close_time || undefined,
+          notes: t.notes || undefined,
+          dataSource: 'supabase' as const,
+        }));
       } catch (err) {
-        console.warn('[mt5AdminService] Trade fetch notice, falling back to local trades:', err);
+        console.warn('[mt5AdminService] Account trade fetch error:', err);
+        return [];
       }
     }
 
-    // Fall back to demoTrades in memory/context
+    // Local sandbox fallback ONLY when not in Cloud Mode
     const source = demoTrades || [];
     const matched = source.filter(
       (t) => t.accountId === accountId || toValidUUID(t.accountId) === safeAccId

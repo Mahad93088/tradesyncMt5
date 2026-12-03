@@ -1125,7 +1125,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
               ? {
                   suspended_by: caller.user.id,
                   suspended_at: nowIso,
-                  suspension_reason: `Account status changed to suspended by admin ${caller.profile?.email || caller.user.id}`,
+                  suspension_reason: 'Account status changed to suspended by administrator',
                 }
               : {
                   paused_at: nowIso,
@@ -5932,20 +5932,31 @@ export function createApiApp(deps?: ApiAppDependencies) {
     const dbClient = requireServiceRoleClient(res);
     if (!dbClient) return;
 
+    const rawAccountIdQuery = req.query?.accountId;
+    if (rawAccountIdQuery !== undefined && typeof rawAccountIdQuery !== 'string') {
+      return res.status(400).json({ success: false, error: 'Invalid accountId parameter.' });
+    }
+    const requestedAccountId = typeof rawAccountIdQuery === 'string' ? rawAccountIdQuery.trim() : '';
+    if (requestedAccountId && !isValidUUID(requestedAccountId)) {
+      return res.status(400).json({ success: false, error: 'Invalid accountId parameter: valid UUID required.' });
+    }
+
     try {
       if (caller.isVerifiedAdmin) {
-        const { data, error } = await dbClient
-          .from('trades')
-          .select('*')
+        let adminQuery = dbClient.from('trades').select('*');
+        if (requestedAccountId) {
+          adminQuery = adminQuery.eq('account_id', requestedAccountId);
+        }
+        const { data, error } = await adminQuery
           .order('open_time', { ascending: false })
-          .limit(300);
+          .limit(requestedAccountId ? 100 : 300);
         if (error) return res.status(500).json({ success: false, error: error.message });
         return res.status(200).json({ success: true, trades: data || [] });
       }
 
       const studentCaller = isStudentCaller(caller);
       const [ownedRes, mentorAssignRes] = await Promise.all([
-        dbClient.from('mt5_accounts').select('id').eq('user_id', caller.user.id),
+        dbClient.from('mt5_accounts').select('id, account_role').eq('user_id', caller.user.id),
         !studentCaller && caller.profile?.role === 'mentor'
           ? dbClient
               .from('mentor_assignments')
@@ -5955,12 +5966,38 @@ export function createApiApp(deps?: ApiAppDependencies) {
           : Promise.resolve({ data: [], error: null } as any),
       ]);
 
+      const ownedAllowedIds = (ownedRes.data || [])
+        .filter((a: any) => !studentCaller || String(a.account_role || '').toLowerCase() !== 'parent')
+        .map((a: any) => a.id);
+
       const scopedAccountIds = Array.from(
         new Set<string>([
-          ...((ownedRes.data || []).map((a: any) => a.id)),
+          ...ownedAllowedIds,
           ...(studentCaller ? [] : (mentorAssignRes.data || []).map((a: any) => a.child_account_id).filter(Boolean)),
         ])
       );
+
+      if (requestedAccountId) {
+        if (!scopedAccountIds.includes(requestedAccountId)) {
+          return res.status(403).json({
+            success: false,
+            error: 'Forbidden: You do not have permission to access trades for this account.',
+          });
+        }
+
+        const { data, error } = await dbClient
+          .from('trades')
+          .select('*')
+          .eq('account_id', requestedAccountId)
+          .order('open_time', { ascending: false })
+          .limit(100);
+
+        if (error) return res.status(500).json({ success: false, error: error.message });
+        const tradesOut = studentCaller
+          ? (data || []).map((t: any) => sanitizeTradeRowForStudent(t))
+          : data || [];
+        return res.status(200).json({ success: true, trades: tradesOut });
+      }
 
       if (scopedAccountIds.length === 0) {
         return res.status(200).json({ success: true, trades: [] });

@@ -80,17 +80,52 @@ export function sanitizeTradeNotesForStudent(notes: unknown): string | null {
   return cleaned.length > 0 ? cleaned : null;
 }
 
+const EMAIL_REGEX = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
+
+function sanitizeSuspensionReasonText(reason: unknown): string | null {
+  if (typeof reason !== 'string') return null;
+  const trimmed = reason.trim();
+  if (!trimmed) return null;
+  if (/Account status changed to suspended by admin\b/i.test(trimmed)) {
+    return 'Account status changed to suspended by administrator';
+  }
+  const scrubbed = trimmed
+    .replace(EMAIL_REGEX, '[redacted]')
+    .replace(UUID_REGEX, '[redacted]')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return scrubbed.length > 0 ? scrubbed : 'Account suspended by administrator';
+}
+
 export function sanitizeTradeRowForStudent<T extends Record<string, any>>(
   trade: T
-): Omit<T, 'parent_ticket' | 'parentTicket'> & { notes: string | null } {
-  const { parent_ticket: _dropParentTicket, parentTicket: _dropParentTicketCamel, ...safeTrade } = trade;
+): Omit<T, 'parent_ticket' | 'parentTicket' | 'mapping_id' | 'mappingId'> & { notes: string | null } {
+  const {
+    parent_ticket: _dropParentTicket,
+    parentTicket: _dropParentTicketCamel,
+    mapping_id: _dropMappingId,
+    mappingId: _dropMappingIdCamel,
+    ...safeTrade
+  } = trade;
   const out: any = {
     ...safeTrade,
     notes: sanitizeTradeNotesForStudent(trade.notes),
   };
   if (typeof trade.rejection_reason === 'string' && trade.rejection_reason.trim().length > 0) {
-    const cleanedReason = scrubParentTicketReferences(trade.rejection_reason);
+    const cleanedReason = scrubParentTicketReferences(trade.rejection_reason)
+      .replace(UUID_REGEX, '')
+      .replace(EMAIL_REGEX, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
     out.rejection_reason = cleanedReason || 'Execution could not be completed on child account.';
+  }
+  if (typeof trade.rejectionReason === 'string' && trade.rejectionReason.trim().length > 0) {
+    const cleanedCamel = scrubParentTicketReferences(trade.rejectionReason)
+      .replace(UUID_REGEX, '')
+      .replace(EMAIL_REGEX, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    out.rejectionReason = cleanedCamel || 'Execution could not be completed on child account.';
   }
   return out;
 }
@@ -106,6 +141,12 @@ export function sanitizeAssignmentForStudent<T extends Record<string, any> | nul
     suspendedBy: _dropSuspendedByCamel,
     ...safeAssignment
   } = assignment as Record<string, any>;
+  if ('suspension_reason' in safeAssignment) {
+    safeAssignment.suspension_reason = sanitizeSuspensionReasonText(safeAssignment.suspension_reason);
+  }
+  if ('suspensionReason' in safeAssignment) {
+    safeAssignment.suspensionReason = sanitizeSuspensionReasonText(safeAssignment.suspensionReason);
+  }
   return safeAssignment as T;
 }
 
