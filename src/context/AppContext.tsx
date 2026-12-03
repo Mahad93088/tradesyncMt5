@@ -236,89 +236,695 @@ interface AppContextType {
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
+function readDemoStorageValue<T>(
+  key: string,
+  fallback: T,
+  options?: { requireNonEmptyArray?: boolean; warnOnError?: boolean }
+): T {
+  if (typeof localStorage === 'undefined') return fallback;
+  const saved = localStorage.getItem(key);
+  if (!saved) return fallback;
+  try {
+    const parsed = JSON.parse(saved);
+    if (options?.requireNonEmptyArray) {
+      return Array.isArray(parsed) && parsed.length > 0 ? (parsed as T) : fallback;
+    }
+    return parsed as T;
+  } catch (e) {
+    if (options?.warnOnError) {
+      console.warn(`Failed to parse ${key}:`, e);
+    }
+    return fallback;
+  }
+}
+
+export interface InitialAppState {
+  users: User[];
+  currentUser: User;
+  mt5Accounts: MT5Account[];
+  mentorProfiles: MentorProfile[];
+  subscriptionPlans: SubscriptionPlan[];
+  subscriptions: Subscription[];
+  parentChildLinks: ParentChildLink[];
+  trades: Trade[];
+  tradeMappings: TradeMapping[];
+  syncLogs: SyncLog[];
+  auditLogs: AuditLog[];
+  systemHealth: SystemHealth;
+  notifications: PlatformNotification[];
+}
+
+export function createInitialAppState(params: {
+  isCloudMode: boolean;
+  authUser?: User | null;
+}): InitialAppState {
+  if (params.isCloudMode) {
+    const fallbackCloudUser: User = {
+      id: '',
+      email: '',
+      fullName: 'Cloud User',
+      role: 'trader',
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+    };
+    const activeCloudUser = params.authUser || fallbackCloudUser;
+    return {
+      users: params.authUser ? [params.authUser] : [],
+      currentUser: activeCloudUser,
+      mt5Accounts: [],
+      mentorProfiles: [],
+      subscriptionPlans: [],
+      subscriptions: [],
+      parentChildLinks: [],
+      trades: [],
+      tradeMappings: [],
+      syncLogs: [],
+      auditLogs: [],
+      systemHealth: {
+        overallStatus: 'degraded',
+        backendEngineStatus: 'standby',
+        activeTerminalsCount: 0,
+        averageCopyLatencyMs: 0,
+        queueDepth: 0,
+        cpuUsagePercent: 0,
+        ramUsagePercent: 0,
+        uptimeSeconds: 0,
+        lastSyncTimestamp: new Date().toISOString(),
+      },
+      notifications: [],
+    };
+  }
+
+  const users = readDemoStorageValue<User[]>('tradesync_users', INITIAL_USERS, {
+    requireNonEmptyArray: true,
+    warnOnError: true,
+  });
+  const currentUser = users.find((u) => u.id === 'user_admin_1') || users[0];
+
+  return {
+    users,
+    currentUser,
+    mt5Accounts: readDemoStorageValue<MT5Account[]>('tradesync_mt5_accounts', INITIAL_MT5_ACCOUNTS, {
+      requireNonEmptyArray: true,
+      warnOnError: true,
+    }),
+    mentorProfiles: readDemoStorageValue<MentorProfile[]>('tradesync_mentor_profiles', INITIAL_MENTOR_PROFILES),
+    subscriptionPlans: readDemoStorageValue<SubscriptionPlan[]>('tradesync_plans', INITIAL_PLANS),
+    subscriptions: readDemoStorageValue<Subscription[]>('tradesync_subscriptions', INITIAL_SUBSCRIPTIONS),
+    parentChildLinks: readDemoStorageValue<ParentChildLink[]>('tradesync_links', INITIAL_PARENT_CHILD_LINKS),
+    trades: readDemoStorageValue<Trade[]>('tradesync_trades', INITIAL_OPEN_TRADES),
+    tradeMappings: readDemoStorageValue<TradeMapping[]>('tradesync_trade_mappings', INITIAL_TRADE_MAPPINGS),
+    syncLogs: readDemoStorageValue<SyncLog[]>('tradesync_sync_logs', INITIAL_SYNC_LOGS),
+    auditLogs: readDemoStorageValue<AuditLog[]>('tradesync_audit_logs', INITIAL_AUDIT_LOGS),
+    systemHealth: readDemoStorageValue<SystemHealth>('tradesync_health', INITIAL_SYSTEM_HEALTH),
+    notifications: readDemoStorageValue<PlatformNotification[]>('tradesync_notifications', INITIAL_NOTIFICATIONS),
+  };
+}
+
+export interface DemoSimulationDeps {
+  isCloudMode: boolean;
+  currentUser: User;
+  users: User[];
+  mt5Accounts: MT5Account[];
+  parentChildLinks: ParentChildLink[];
+  trades: Trade[];
+  tradeMappings: TradeMapping[];
+  setUsers: React.Dispatch<React.SetStateAction<User[]>>;
+  setCurrentUser: React.Dispatch<React.SetStateAction<User>>;
+  setMt5Accounts: React.Dispatch<React.SetStateAction<MT5Account[]>>;
+  setMentorProfiles: React.Dispatch<React.SetStateAction<MentorProfile[]>>;
+  setSubscriptionPlans: React.Dispatch<React.SetStateAction<SubscriptionPlan[]>>;
+  setSubscriptions: React.Dispatch<React.SetStateAction<Subscription[]>>;
+  setParentChildLinks: React.Dispatch<React.SetStateAction<ParentChildLink[]>>;
+  setTrades: React.Dispatch<React.SetStateAction<Trade[]>>;
+  setTradeMappings: React.Dispatch<React.SetStateAction<TradeMapping[]>>;
+  setSyncLogs: React.Dispatch<React.SetStateAction<SyncLog[]>>;
+  setSystemHealth: React.Dispatch<React.SetStateAction<SystemHealth>>;
+  setNotifications: React.Dispatch<React.SetStateAction<PlatformNotification[]>>;
+  addAuditLog: (log: Omit<AuditLog, 'id' | 'timestamp'>) => void;
+}
+
+export function createDemoSimulationActions(deps: DemoSimulationDeps) {
+  const {
+    isCloudMode,
+    currentUser,
+    users,
+    mt5Accounts,
+    parentChildLinks,
+    trades,
+    tradeMappings,
+    setUsers,
+    setCurrentUser,
+    setMt5Accounts,
+    setMentorProfiles,
+    setSubscriptionPlans,
+    setSubscriptions,
+    setParentChildLinks,
+    setTrades,
+    setTradeMappings,
+    setSyncLogs,
+    setSystemHealth,
+    setNotifications,
+    addAuditLog,
+  } = deps;
+
+  const simulateParentOrder = (
+    symbol: string,
+    type: OrderType,
+    lots: number
+  ): { success: boolean; message: string; ticket?: number; childCount?: number } => {
+    if (isCloudMode) {
+      return {
+        success: false,
+        message: 'Simulated trade dispatch is disabled in Cloud Mode.',
+      };
+    }
+
+    let parentAccount = mt5Accounts.find(
+      (a) => a.accountRole === 'parent' && a.userId === currentUser.id && a.connectionStatus === 'connected'
+    );
+
+    if (!parentAccount && currentUser.role === 'mentor') {
+      const offlineMentorAcc = mt5Accounts.find(
+        (a) => a.accountRole === 'parent' && a.userId === currentUser.id
+      );
+      if (offlineMentorAcc) {
+        return {
+          success: false,
+          message: `Your Parent terminal #${offlineMentorAcc.accountNumber} is offline. Reconnect the terminal in the Mentor console to dispatch signals.`,
+        };
+      }
+    }
+
+    if (!parentAccount) {
+      parentAccount = mt5Accounts.find(
+        (a) => a.accountRole === 'parent' && a.connectionStatus === 'connected'
+      );
+    }
+
+    if (!parentAccount) {
+      parentAccount = mt5Accounts.find((a) => a.accountRole === 'parent');
+    }
+
+    if (!parentAccount) {
+      return {
+        success: false,
+        message: 'No Parent MT5 account found in the system. Please configure a Parent terminal first.',
+      };
+    }
+
+    const parentTicket = Math.floor(92840000 + Math.random() * 9999);
+
+    const basePrice = symbol === 'XAUUSD' ? 2646.50 : symbol === 'EURUSD' ? 1.08450 : 39450.00;
+    const jitter = (Math.random() - 0.5) * (symbol === 'XAUUSD' ? 1.5 : symbol === 'EURUSD' ? 0.0004 : 12.0);
+    const currentPrice = Number((basePrice + jitter).toFixed(symbol === 'EURUSD' ? 5 : 2));
+    const sl = Number((type.startsWith('BUY') ? currentPrice * 0.995 : currentPrice * 1.005).toFixed(symbol === 'EURUSD' ? 5 : 2));
+    const tp = Number((type.startsWith('BUY') ? currentPrice * 1.015 : currentPrice * 0.985).toFixed(symbol === 'EURUSD' ? 5 : 2));
+
+    const parentTrade: Trade = {
+      id: `trade_p_${Date.now()}`,
+      ticket: parentTicket,
+      accountId: parentAccount.id,
+      symbol,
+      type,
+      lots,
+      openPrice: currentPrice,
+      sl,
+      tp,
+      currentPrice,
+      profit: 0.0,
+      openTime: new Date().toISOString(),
+      status: 'OPEN',
+      magicNumber: 7701,
+      comment: 'Parent Live Order',
+    };
+
+    let activeLinks = parentChildLinks.filter(
+      (l) => l.parentAccountId === parentAccount.id && l.status === 'active'
+    );
+
+    if (activeLinks.length === 0) {
+      activeLinks = parentChildLinks.filter(
+        (l) => l.mentorId === parentAccount.userId && l.status === 'active'
+      );
+    }
+
+    if (activeLinks.length === 0) {
+      activeLinks = parentChildLinks.filter((l) => l.status === 'active');
+    }
+
+    const newMappings: TradeMapping[] = [];
+    const newChildTrades: Trade[] = [];
+    const newLogs: SyncLog[] = [];
+
+    newLogs.push({
+      id: `log_p_${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      eventType: 'PARENT_ORDER_DETECTED',
+      level: 'info',
+      details: `FastAPI Bridge detected Parent Ticket #${parentTicket}: ${type} ${lots.toFixed(2)} ${symbol} @ ${currentPrice}`,
+      ticket: parentTicket,
+    });
+
+    let totalLatency = 0;
+
+    activeLinks.forEach((link) => {
+      const childAccount = mt5Accounts.find((a) => a.id === link.childAccountId);
+      if (!childAccount || childAccount.connectionStatus !== 'connected') {
+        newMappings.push({
+          id: `map_${Date.now()}_${link.id}`,
+          parentTradeTicket: parentTicket,
+          childTradeTicket: 0,
+          mentorId: link.mentorId,
+          traderId: link.traderId,
+          parentAccountId: link.parentAccountId,
+          childAccountId: link.childAccountId,
+          symbol,
+          orderType: type,
+          parentLots: lots,
+          childLots: 0,
+          openTime: new Date().toISOString(),
+          latencyMs: 95,
+          status: 'FAILED',
+          errorMessage: 'Child MT5 terminal is offline or unreachable',
+          retryCount: 1,
+        });
+        newLogs.push({
+          id: `log_fail_${Date.now()}_${link.id}`,
+          timestamp: new Date().toISOString(),
+          eventType: 'COPY_FAILED_OFFLINE',
+          level: 'error',
+          mentorName: link.mentorName,
+          traderName: link.traderName,
+          details: `Skipped copy for ${link.traderName}: MT5 child terminal offline.`,
+          ticket: parentTicket,
+        });
+        return;
+      }
+
+      let childLots = lots;
+      const settings = link.lotSettings;
+
+      if (settings.mode === 'parent_lot') {
+        childLots = lots;
+      } else {
+        if (settings.customType === 'fixed') {
+          childLots = settings.fixedLot;
+        } else if (settings.customType === 'multiplier') {
+          childLots = Number((lots * settings.multiplier).toFixed(2));
+        } else if (settings.customType === 'risk_percent') {
+          childLots = Number(((childAccount.equity * (settings.riskPercent / 100)) / 500).toFixed(2));
+        }
+      }
+
+      if (settings.minLotClamp && childLots < settings.minLotClamp) {
+        childLots = settings.minLotClamp;
+      }
+      if (settings.maxLotCap && childLots > settings.maxLotCap) {
+        childLots = settings.maxLotCap;
+      }
+
+      const latency = Math.floor(18 + Math.random() * 28);
+      totalLatency += latency;
+      const childTicket = Math.floor(41000000 + Math.random() * 99999);
+
+      const childTrade: Trade = {
+        id: `trade_c_${Date.now()}_${link.id}`,
+        ticket: childTicket,
+        accountId: childAccount.id,
+        symbol,
+        type,
+        lots: childLots,
+        openPrice: currentPrice,
+        sl: settings.syncSlTp ? sl : undefined,
+        tp: settings.syncSlTp ? tp : undefined,
+        currentPrice,
+        profit: 0.0,
+        openTime: new Date().toISOString(),
+        status: 'OPEN',
+        magicNumber: 9901,
+        comment: `TS-COPY:#${parentTicket}`,
+      };
+
+      newChildTrades.push(childTrade);
+
+      newMappings.push({
+        id: `map_${Date.now()}_${link.id}`,
+        parentTradeTicket: parentTicket,
+        childTradeTicket: childTicket,
+        mentorId: link.mentorId,
+        traderId: link.traderId,
+        parentAccountId: link.parentAccountId,
+        childAccountId: link.childAccountId,
+        symbol,
+        orderType: type,
+        parentLots: lots,
+        childLots: childLots,
+        openTime: new Date().toISOString(),
+        latencyMs: latency,
+        status: 'EXECUTED',
+        retryCount: 0,
+      });
+
+      newLogs.push({
+        id: `log_exec_${Date.now()}_${link.id}`,
+        timestamp: new Date().toISOString(),
+        eventType: 'CHILD_ORDER_EXECUTED',
+        level: 'success',
+        mentorName: link.mentorName,
+        traderName: link.traderName,
+        details: `Successfully mirrored to ${link.traderName} (Ticket #${childTicket}, ${childLots.toFixed(2)} lots). Execution Latency: ${latency}ms`,
+        latencyMs: latency,
+        ticket: parentTicket,
+      });
+    });
+
+    setTrades((prev) => [parentTrade, ...newChildTrades, ...prev]);
+    setTradeMappings((prev) => [...newMappings, ...prev]);
+    setSyncLogs((prev) => [...newLogs, ...prev]);
+
+    if (newChildTrades.length > 0) {
+      setParentChildLinks((prev) =>
+        prev.map((l) => {
+          if (activeLinks.some((al) => al.id === l.id)) {
+            return {
+              ...l,
+              totalTradesCopied: l.totalTradesCopied + 1,
+              lastSyncAt: new Date().toISOString(),
+            };
+          }
+          return l;
+        })
+      );
+    }
+
+    const newNotif: PlatformNotification = {
+      id: `notif_${Date.now()}`,
+      targetRole: 'all',
+      title: `Simulated ${type} Signal (${symbol})`,
+      message: `Parent #${parentTicket} ${type} ${lots.toFixed(2)} lots ${symbol} mirrored to ${newChildTrades.length} follower child accounts.`,
+      type: 'success',
+      timestamp: new Date().toISOString(),
+      read: false,
+    };
+    setNotifications((prev) => [newNotif, ...prev]);
+
+    addAuditLog({
+      actorId: currentUser.id,
+      actorName: currentUser.fullName,
+      actorRole: currentUser.role,
+      action: 'SIMULATED_TRADE_DISPATCHED',
+      targetResource: 'MT5Trade',
+      targetId: String(parentTicket),
+      result: 'success',
+      details: `FastAPI simulated signal: ${type} ${lots.toFixed(2)} ${symbol} @ ${currentPrice} on Parent #${parentTicket}. Mirrored to ${newChildTrades.length} child terminals.`,
+    });
+
+    const avgLat = newChildTrades.length > 0 ? Math.round(totalLatency / newChildTrades.length) : 24;
+    setSystemHealth((prev) => ({
+      ...prev,
+      lastSyncTimestamp: new Date().toISOString(),
+      averageCopyLatencyMs: Math.round((prev.averageCopyLatencyMs + avgLat) / 2),
+      queueDepth: 0,
+      uptimeSeconds: prev.uptimeSeconds + 5,
+    }));
+
+    return {
+      success: true,
+      message: `Dispatched ${type} ${lots.toFixed(2)} ${symbol} (Parent #${parentTicket}) — mirrored to ${newChildTrades.length} follower account(s).`,
+      ticket: parentTicket,
+      childCount: newChildTrades.length,
+    };
+  };
+
+  const simulateParentClose = (
+    ticket: number | string
+  ): { success: boolean; message: string; closedTicket?: number | string; childCount?: number } => {
+    if (isCloudMode) {
+      return {
+        success: false,
+        message: 'Simulated position close is disabled in Cloud Mode.',
+      };
+    }
+
+    const parentTrade = trades.find((t) => String(t.ticket) === String(ticket) && t.status === 'OPEN');
+    if (!parentTrade) {
+      return {
+        success: false,
+        message: `Active trade #${ticket} not found or already closed.`,
+      };
+    }
+
+    const relatedMappings = tradeMappings.filter((m) => String(m.parentTradeTicket) === String(ticket));
+    const mappedChildTickets = relatedMappings
+      .filter((m) => Boolean(m.childTradeTicket && m.childTradeTicket !== 0 && m.childTradeTicket !== '0'))
+      .map((m) => String(m.childTradeTicket));
+
+    const childTradesToClose = trades.filter(
+      (t) =>
+        t.status === 'OPEN' &&
+        (mappedChildTickets.includes(String(t.ticket)) || t.comment === `TS-COPY:#${ticket}`)
+    );
+    const childTickets = childTradesToClose.map((t) => t.ticket);
+
+    const closeProfit = Math.floor(80 + Math.random() * 350);
+
+    setTrades((prev) =>
+      prev.map((t) => {
+        if (String(t.ticket) === String(ticket)) {
+          return {
+            ...t,
+            status: 'CLOSED',
+            profit: closeProfit,
+            closeTime: new Date().toISOString(),
+            closePrice: t.currentPrice,
+          };
+        }
+        if (childTickets.includes(t.ticket)) {
+          return {
+            ...t,
+            status: 'CLOSED',
+            profit: Number((closeProfit * (t.lots / (parentTrade.lots || 1))).toFixed(2)),
+            closeTime: new Date().toISOString(),
+            closePrice: t.currentPrice,
+          };
+        }
+        return t;
+      })
+    );
+
+    setTradeMappings((prev) =>
+      prev.map((m) => {
+        if (m.parentTradeTicket === ticket) {
+          return {
+            ...m,
+            status: 'CLOSED' as any,
+          };
+        }
+        return m;
+      })
+    );
+
+    setParentChildLinks((prev) =>
+      prev.map((l) => {
+        const ct = childTradesToClose.find((c) => c.accountId === l.childAccountId);
+        if (ct) {
+          const addedProfit = Number((closeProfit * (ct.lots / (parentTrade.lots || 1))).toFixed(2));
+          return {
+            ...l,
+            totalProfitUSD: Number((l.totalProfitUSD + addedProfit).toFixed(2)),
+            lastSyncAt: new Date().toISOString(),
+          };
+        }
+        return l;
+      })
+    );
+
+    const log: SyncLog = {
+      id: `log_close_${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      eventType: 'POSITION_CLOSED_SYNC',
+      level: 'success',
+      details: `Parent ticket #${ticket} closed in profit (+$${closeProfit.toFixed(2)}). Successfully closed ${childTickets.length} mapped follower positions.`,
+      ticket,
+    };
+    setSyncLogs((prev) => [log, ...prev]);
+
+    addAuditLog({
+      actorId: currentUser.id,
+      actorName: currentUser.fullName,
+      actorRole: currentUser.role,
+      action: 'SIMULATED_TRADE_CLOSED',
+      targetResource: 'MT5Trade',
+      targetId: String(ticket),
+      result: 'success',
+      details: `Closed parent trade #${ticket} (${parentTrade.symbol}) with +$${closeProfit.toFixed(2)} profit. Synchronized close across ${childTickets.length} follower child accounts.`,
+    });
+
+    const closeNotif: PlatformNotification = {
+      id: `notif_${Date.now()}`,
+      targetRole: 'all',
+      title: `Position #${ticket} Closed`,
+      message: `Closed parent trade #${ticket} (${parentTrade.symbol}) with +$${closeProfit.toFixed(2)} profit across ${childTickets.length} follower(s).`,
+      type: 'info',
+      timestamp: new Date().toISOString(),
+      read: false,
+    };
+    setNotifications((prev) => [closeNotif, ...prev]);
+
+    return {
+      success: true,
+      message: `Parent trade #${ticket} and ${childTickets.length} follower position(s) closed successfully in profit (+$${closeProfit.toFixed(2)}).`,
+      closedTicket: ticket,
+      childCount: childTickets.length,
+    };
+  };
+
+  const simulateErrorEvent = (scenario: 'slippage' | 'margin' | 'disconnect') => {
+    if (isCloudMode) {
+      return;
+    }
+
+    if (scenario === 'slippage') {
+      const log: SyncLog = {
+        id: `log_err_${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        eventType: 'SLIPPAGE_PROTECTION_TRIGGERED',
+        level: 'warn',
+        details: 'High-frequency news spike detected (4.2 pips deviation on XAUUSD). Automated slippage filter aborted 2 follower orders to protect equity.',
+      };
+      setSyncLogs((prev) => [log, ...prev]);
+    } else if (scenario === 'margin') {
+      const log: SyncLog = {
+        id: `log_err_${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        eventType: 'INSUFFICIENT_MARGIN_REJECT',
+        level: 'warn',
+        details: 'Trader Child #7729103 rejected order due to broker leverage margin threshold ($180 available vs $420 required). Handled safely without hanging order.',
+      };
+      setSyncLogs((prev) => [log, ...prev]);
+    } else if (scenario === 'disconnect') {
+      setMt5Accounts((prev) =>
+        prev.map((acc) => {
+          if (acc.id === 'mt5_child_2') {
+            return {
+              ...acc,
+              connectionStatus: 'disconnected',
+              pingMs: 0,
+              errorMessage: 'Broker VPS Connection Reset by Peer (WSAECONNRESET)',
+            };
+          }
+          return acc;
+        })
+      );
+      const log: SyncLog = {
+        id: `log_err_${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        eventType: 'TERMINAL_SOCKET_DROPPED',
+        level: 'error',
+        details: 'Child Terminal #7729103 lost socket connection with Eightcap-Real03. Fail-safe triggered: Trade copying paused.',
+      };
+      setSyncLogs((prev) => [log, ...prev]);
+      setNotifications((prev) => [
+        {
+          id: `notif_${Date.now()}`,
+          targetRole: 'trader',
+          title: 'Terminal Disconnected Alert',
+          message: 'Your Eightcap MT5 account was disconnected unexpectedly. Automatic re-polling started.',
+          type: 'error',
+          timestamp: new Date().toISOString(),
+          read: false,
+        },
+        ...prev,
+      ]);
+    }
+  };
+
+  const resetDemoData = () => {
+    if (isCloudMode) {
+      return;
+    }
+
+    if (typeof localStorage !== 'undefined') {
+      localStorage.clear();
+    }
+    setUsers(INITIAL_USERS);
+    setCurrentUser(INITIAL_USERS[0]);
+    setMt5Accounts(INITIAL_MT5_ACCOUNTS);
+    setMentorProfiles(INITIAL_MENTOR_PROFILES);
+    setSubscriptionPlans(INITIAL_PLANS);
+    setSubscriptions(INITIAL_SUBSCRIPTIONS);
+    setParentChildLinks(INITIAL_PARENT_CHILD_LINKS);
+    setTrades(INITIAL_OPEN_TRADES);
+    setTradeMappings(INITIAL_TRADE_MAPPINGS);
+    setSyncLogs(INITIAL_SYNC_LOGS);
+    setSystemHealth(INITIAL_SYSTEM_HEALTH);
+    setNotifications(INITIAL_NOTIFICATIONS);
+  };
+
+  const seedDemoAccounts = () => {
+    if (isCloudMode) {
+      return { createdCount: 0, accounts: mt5Accounts };
+    }
+
+    const existingAccNumbers = new Set(mt5Accounts.map((a) => a.accountNumber));
+    const accountsToAdd: MT5Account[] = [];
+    const usersToAdd: User[] = [];
+
+    for (const item of STANDARD_DEMO_ACCOUNTS) {
+      if (!existingAccNumbers.has(item.account.accountNumber)) {
+        accountsToAdd.push(item.account);
+        usersToAdd.push(item.owner);
+      }
+    }
+
+    const nextAccounts = [...accountsToAdd, ...mt5Accounts];
+    const nextUsers = [...usersToAdd, ...users.filter((u) => !usersToAdd.some((nu) => nu.id === u.id))];
+
+    setMt5Accounts(nextAccounts);
+    setUsers(nextUsers);
+
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('tradesync_mt5_accounts', JSON.stringify(nextAccounts));
+      localStorage.setItem('tradesync_users', JSON.stringify(nextUsers));
+    }
+
+    return { createdCount: accountsToAdd.length, accounts: nextAccounts };
+  };
+
+  return {
+    simulateParentOrder,
+    simulateParentClose,
+    simulateErrorEvent,
+    resetDemoData,
+    seedDemoAccounts,
+  };
+}
+
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  // Load from local storage or fallback to defaults
-  const [users, setUsers] = useState<User[]>(() => {
-    const saved = localStorage.getItem('tradesync_users');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      } catch (e) {
-        console.warn('Failed to parse tradesync_users:', e);
-      }
-    }
-    return INITIAL_USERS;
-  });
-
-  const [currentUser, setCurrentUser] = useState<User>(() => {
-    return users.find((u) => u.id === 'user_admin_1') || users[0];
-  });
-
-  const [mt5Accounts, setMt5Accounts] = useState<MT5Account[]>(() => {
-    const saved = localStorage.getItem('tradesync_mt5_accounts');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      } catch (e) {
-        console.warn('Failed to parse tradesync_mt5_accounts:', e);
-      }
-    }
-    return INITIAL_MT5_ACCOUNTS;
-  });
-
-  const [mentorProfiles, setMentorProfiles] = useState<MentorProfile[]>(() => {
-    const saved = localStorage.getItem('tradesync_mentor_profiles');
-    return saved ? JSON.parse(saved) : INITIAL_MENTOR_PROFILES;
-  });
-
-  const [subscriptionPlans, setSubscriptionPlans] = useState<SubscriptionPlan[]>(() => {
-    const saved = localStorage.getItem('tradesync_plans');
-    return saved ? JSON.parse(saved) : INITIAL_PLANS;
-  });
-
-  const [subscriptions, setSubscriptions] = useState<Subscription[]>(() => {
-    const saved = localStorage.getItem('tradesync_subscriptions');
-    return saved ? JSON.parse(saved) : INITIAL_SUBSCRIPTIONS;
-  });
-
-  const [parentChildLinks, setParentChildLinks] = useState<ParentChildLink[]>(() => {
-    const saved = localStorage.getItem('tradesync_links');
-    return saved ? JSON.parse(saved) : INITIAL_PARENT_CHILD_LINKS;
-  });
-
-  const [trades, setTrades] = useState<Trade[]>(() => {
-    const saved = localStorage.getItem('tradesync_trades');
-    return saved ? JSON.parse(saved) : INITIAL_OPEN_TRADES;
-  });
-
-  const [tradeMappings, setTradeMappings] = useState<TradeMapping[]>(() => {
-    const saved = localStorage.getItem('tradesync_trade_mappings');
-    return saved ? JSON.parse(saved) : INITIAL_TRADE_MAPPINGS;
-  });
-
-  const [syncLogs, setSyncLogs] = useState<SyncLog[]>(() => {
-    const saved = localStorage.getItem('tradesync_sync_logs');
-    return saved ? JSON.parse(saved) : INITIAL_SYNC_LOGS;
-  });
-
-  const [auditLogs, setAuditLogs] = useState<AuditLog[]>(() => {
-    const saved = localStorage.getItem('tradesync_audit_logs');
-    return saved ? JSON.parse(saved) : INITIAL_AUDIT_LOGS;
-  });
-
-  const [systemHealth, setSystemHealth] = useState<SystemHealth>(() => {
-    const saved = localStorage.getItem('tradesync_health');
-    return saved ? JSON.parse(saved) : INITIAL_SYSTEM_HEALTH;
-  });
-
-  const [notifications, setNotifications] = useState<PlatformNotification[]>(() => {
-    const saved = localStorage.getItem('tradesync_notifications');
-    return saved ? JSON.parse(saved) : INITIAL_NOTIFICATIONS;
-  });
-
   const { user: authUser, isCloudMode, isConfigured } = useAuth();
+  const initialStateRef = React.useRef<InitialAppState | null>(null);
+  const getInitialState = () => {
+    if (!initialStateRef.current) {
+      initialStateRef.current = createInitialAppState({ isCloudMode, authUser });
+    }
+    return initialStateRef.current;
+  };
+
+  // Load from local storage or fallback to defaults (strictly skipped in Cloud Mode)
+  const [users, setUsers] = useState<User[]>(() => getInitialState().users);
+  const [currentUser, setCurrentUser] = useState<User>(() => getInitialState().currentUser);
+  const [mt5Accounts, setMt5Accounts] = useState<MT5Account[]>(() => getInitialState().mt5Accounts);
+  const [mentorProfiles, setMentorProfiles] = useState<MentorProfile[]>(() => getInitialState().mentorProfiles);
+  const [subscriptionPlans, setSubscriptionPlans] = useState<SubscriptionPlan[]>(() => getInitialState().subscriptionPlans);
+  const [subscriptions, setSubscriptions] = useState<Subscription[]>(() => getInitialState().subscriptions);
+  const [parentChildLinks, setParentChildLinks] = useState<ParentChildLink[]>(() => getInitialState().parentChildLinks);
+  const [trades, setTrades] = useState<Trade[]>(() => getInitialState().trades);
+  const [tradeMappings, setTradeMappings] = useState<TradeMapping[]>(() => getInitialState().tradeMappings);
+  const [syncLogs, setSyncLogs] = useState<SyncLog[]>(() => getInitialState().syncLogs);
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>(() => getInitialState().auditLogs);
+  const [systemHealth, setSystemHealth] = useState<SystemHealth>(() => getInitialState().systemHealth);
+  const [notifications, setNotifications] = useState<PlatformNotification[]>(() => getInitialState().notifications);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [invoices, setInvoices] = useState<InvoiceRecord[]>([]);
   const [mentorGroups, setMentorGroups] = useState<MentorGroup[]>([]);
@@ -2801,479 +3407,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: true };
   };
 
-  // Trade Copy Engine Simulation
-  const simulateParentOrder = (
-    symbol: string,
-    type: OrderType,
-    lots: number
-  ): { success: boolean; message: string; ticket?: number; childCount?: number } => {
-    // Determine active parent MT5 account
-    let parentAccount = mt5Accounts.find(
-      (a) => a.accountRole === 'parent' && a.userId === currentUser.id && a.connectionStatus === 'connected'
-    );
-
-    // If current user is a mentor but their terminal is offline
-    if (!parentAccount && currentUser.role === 'mentor') {
-      const offlineMentorAcc = mt5Accounts.find(
-        (a) => a.accountRole === 'parent' && a.userId === currentUser.id
-      );
-      if (offlineMentorAcc) {
-        return {
-          success: false,
-          message: `Your Parent terminal #${offlineMentorAcc.accountNumber} is offline. Reconnect the terminal in the Mentor console to dispatch signals.`
-        };
-      }
-    }
-
-    // Fall back to first connected parent terminal
-    if (!parentAccount) {
-      parentAccount = mt5Accounts.find(
-        (a) => a.accountRole === 'parent' && a.connectionStatus === 'connected'
-      );
-    }
-
-    // Fall back to any parent account
-    if (!parentAccount) {
-      parentAccount = mt5Accounts.find((a) => a.accountRole === 'parent');
-    }
-
-    if (!parentAccount) {
-      return {
-        success: false,
-        message: 'No Parent MT5 account found in the system. Please configure a Parent terminal first.'
-      };
-    }
-
-    const parentTicket = Math.floor(92840000 + Math.random() * 9999);
-
-    // Determine mock prices with realistic tick jitter
-    let basePrice = symbol === 'XAUUSD' ? 2646.50 : symbol === 'EURUSD' ? 1.08450 : 39450.00;
-    const jitter = (Math.random() - 0.5) * (symbol === 'XAUUSD' ? 1.5 : symbol === 'EURUSD' ? 0.0004 : 12.0);
-    const currentPrice = Number((basePrice + jitter).toFixed(symbol === 'EURUSD' ? 5 : 2));
-    const sl = Number((type.startsWith('BUY') ? currentPrice * 0.995 : currentPrice * 1.005).toFixed(symbol === 'EURUSD' ? 5 : 2));
-    const tp = Number((type.startsWith('BUY') ? currentPrice * 1.015 : currentPrice * 0.985).toFixed(symbol === 'EURUSD' ? 5 : 2));
-
-    const parentTrade: Trade = {
-      id: `trade_p_${Date.now()}`,
-      ticket: parentTicket,
-      accountId: parentAccount.id,
-      symbol,
-      type,
-      lots,
-      openPrice: currentPrice,
-      sl,
-      tp,
-      currentPrice,
-      profit: 0.0,
-      openTime: new Date().toISOString(),
-      status: 'OPEN',
-      magicNumber: 7701,
-      comment: 'Parent Live Order'
-    };
-
-    // Find all active links for this parent account or mentor
-    let activeLinks = parentChildLinks.filter(
-      (l) => l.parentAccountId === parentAccount.id && l.status === 'active'
-    );
-
-    if (activeLinks.length === 0) {
-      activeLinks = parentChildLinks.filter(
-        (l) => l.mentorId === parentAccount.userId && l.status === 'active'
-      );
-    }
-
-    if (activeLinks.length === 0) {
-      activeLinks = parentChildLinks.filter((l) => l.status === 'active');
-    }
-
-    const newMappings: TradeMapping[] = [];
-    const newChildTrades: Trade[] = [];
-    const newLogs: SyncLog[] = [];
-
-    // Log parent detection in sync logs
-    newLogs.push({
-      id: `log_p_${Date.now()}`,
-      timestamp: new Date().toISOString(),
-      eventType: 'PARENT_ORDER_DETECTED',
-      level: 'info',
-      details: `FastAPI Bridge detected Parent Ticket #${parentTicket}: ${type} ${lots.toFixed(2)} ${symbol} @ ${currentPrice}`,
-      ticket: parentTicket
-    });
-
-    let totalLatency = 0;
-
-    activeLinks.forEach((link) => {
-      const childAccount = mt5Accounts.find((a) => a.id === link.childAccountId);
-      if (!childAccount || childAccount.connectionStatus !== 'connected') {
-        newMappings.push({
-          id: `map_${Date.now()}_${link.id}`,
-          parentTradeTicket: parentTicket,
-          childTradeTicket: 0,
-          mentorId: link.mentorId,
-          traderId: link.traderId,
-          parentAccountId: link.parentAccountId,
-          childAccountId: link.childAccountId,
-          symbol,
-          orderType: type,
-          parentLots: lots,
-          childLots: 0,
-          openTime: new Date().toISOString(),
-          latencyMs: 95,
-          status: 'FAILED',
-          errorMessage: 'Child MT5 terminal is offline or unreachable',
-          retryCount: 1
-        });
-        newLogs.push({
-          id: `log_fail_${Date.now()}_${link.id}`,
-          timestamp: new Date().toISOString(),
-          eventType: 'COPY_FAILED_OFFLINE',
-          level: 'error',
-          mentorName: link.mentorName,
-          traderName: link.traderName,
-          details: `Skipped copy for ${link.traderName}: MT5 child terminal offline.`,
-          ticket: parentTicket
-        });
-        return;
-      }
-
-      // Calculate child lots according to settings
-      let childLots = lots;
-      const settings = link.lotSettings;
-
-      if (settings.mode === 'parent_lot') {
-        childLots = lots;
-      } else {
-        if (settings.customType === 'fixed') {
-          childLots = settings.fixedLot;
-        } else if (settings.customType === 'multiplier') {
-          childLots = Number((lots * settings.multiplier).toFixed(2));
-        } else if (settings.customType === 'risk_percent') {
-          childLots = Number(((childAccount.equity * (settings.riskPercent / 100)) / 500).toFixed(2));
-        }
-      }
-
-      // Clamp lots
-      if (settings.minLotClamp && childLots < settings.minLotClamp) {
-        childLots = settings.minLotClamp;
-      }
-      if (settings.maxLotCap && childLots > settings.maxLotCap) {
-        childLots = settings.maxLotCap;
-      }
-
-      const latency = Math.floor(18 + Math.random() * 28); // 18ms - 46ms
-      totalLatency += latency;
-      const childTicket = Math.floor(41000000 + Math.random() * 99999);
-
-      const childTrade: Trade = {
-        id: `trade_c_${Date.now()}_${link.id}`,
-        ticket: childTicket,
-        accountId: childAccount.id,
-        symbol,
-        type,
-        lots: childLots,
-        openPrice: currentPrice,
-        sl: settings.syncSlTp ? sl : undefined,
-        tp: settings.syncSlTp ? tp : undefined,
-        currentPrice,
-        profit: 0.0,
-        openTime: new Date().toISOString(),
-        status: 'OPEN',
-        magicNumber: 9901,
-        comment: `TS-COPY:#${parentTicket}`
-      };
-
-      newChildTrades.push(childTrade);
-
-      newMappings.push({
-        id: `map_${Date.now()}_${link.id}`,
-        parentTradeTicket: parentTicket,
-        childTradeTicket: childTicket,
-        mentorId: link.mentorId,
-        traderId: link.traderId,
-        parentAccountId: link.parentAccountId,
-        childAccountId: link.childAccountId,
-        symbol,
-        orderType: type,
-        parentLots: lots,
-        childLots: childLots,
-        openTime: new Date().toISOString(),
-        latencyMs: latency,
-        status: 'EXECUTED',
-        retryCount: 0
-      });
-
-      newLogs.push({
-        id: `log_exec_${Date.now()}_${link.id}`,
-        timestamp: new Date().toISOString(),
-        eventType: 'CHILD_ORDER_EXECUTED',
-        level: 'success',
-        mentorName: link.mentorName,
-        traderName: link.traderName,
-        details: `Successfully mirrored to ${link.traderName} (Ticket #${childTicket}, ${childLots.toFixed(2)} lots). Execution Latency: ${latency}ms`,
-        latencyMs: latency,
-        ticket: parentTicket
-      });
-    });
-
-    setTrades((prev) => [parentTrade, ...newChildTrades, ...prev]);
-    setTradeMappings((prev) => [...newMappings, ...prev]);
-    setSyncLogs((prev) => [...newLogs, ...prev]);
-
-    // Update parentChildLinks trade counters
-    if (newChildTrades.length > 0) {
-      setParentChildLinks((prev) =>
-        prev.map((l) => {
-          if (activeLinks.some((al) => al.id === l.id)) {
-            return {
-              ...l,
-              totalTradesCopied: l.totalTradesCopied + 1,
-              lastSyncAt: new Date().toISOString()
-            };
-          }
-          return l;
-        })
-      );
-    }
-
-    // Platform notification
-    const newNotif: PlatformNotification = {
-      id: `notif_${Date.now()}`,
-      targetRole: 'all',
-      title: `Simulated ${type} Signal (${symbol})`,
-      message: `Parent #${parentTicket} ${type} ${lots.toFixed(2)} lots ${symbol} mirrored to ${newChildTrades.length} follower child accounts.`,
-      type: 'success',
-      timestamp: new Date().toISOString(),
-      read: false
-    };
-    setNotifications((prev) => [newNotif, ...prev]);
-
-    // Audit log
-    addAuditLog({
-      actorId: currentUser.id,
-      actorName: currentUser.fullName,
-      actorRole: currentUser.role,
-      action: 'SIMULATED_TRADE_DISPATCHED',
-      targetResource: 'MT5Trade',
-      targetId: String(parentTicket),
-      result: 'success',
-      details: `FastAPI simulated signal: ${type} ${lots.toFixed(2)} ${symbol} @ ${currentPrice} on Parent #${parentTicket}. Mirrored to ${newChildTrades.length} child terminals.`
-    });
-
-    // Update system health
-    const avgLat = newChildTrades.length > 0 ? Math.round(totalLatency / newChildTrades.length) : 24;
-    setSystemHealth((prev) => ({
-      ...prev,
-      lastSyncTimestamp: new Date().toISOString(),
-      averageCopyLatencyMs: Math.round((prev.averageCopyLatencyMs + avgLat) / 2),
-      queueDepth: 0,
-      uptimeSeconds: prev.uptimeSeconds + 5
-    }));
-
-    return {
-      success: true,
-      message: `Dispatched ${type} ${lots.toFixed(2)} ${symbol} (Parent #${parentTicket}) — mirrored to ${newChildTrades.length} follower account(s).`,
-      ticket: parentTicket,
-      childCount: newChildTrades.length
-    };
-  };
-
-  const simulateParentClose = (
-    ticket: number | string
-  ): { success: boolean; message: string; closedTicket?: number | string; childCount?: number } => {
-    // Find parent trade
-    const parentTrade = trades.find((t) => String(t.ticket) === String(ticket) && t.status === 'OPEN');
-    if (!parentTrade) {
-      return {
-        success: false,
-        message: `Active trade #${ticket} not found or already closed.`
-      };
-    }
-
-    // Find all child mappings and child trades
-    const relatedMappings = tradeMappings.filter((m) => String(m.parentTradeTicket) === String(ticket));
-    const mappedChildTickets = relatedMappings
-      .filter((m) => Boolean(m.childTradeTicket && m.childTradeTicket !== 0 && m.childTradeTicket !== '0'))
-      .map((m) => String(m.childTradeTicket));
-
-    const childTradesToClose = trades.filter(
-      (t) =>
-        t.status === 'OPEN' &&
-        (mappedChildTickets.includes(String(t.ticket)) || t.comment === `TS-COPY:#${ticket}`)
-    );
-    const childTickets = childTradesToClose.map((t) => t.ticket);
-
-    const closeProfit = Math.floor(80 + Math.random() * 350);
-
-    setTrades((prev) =>
-      prev.map((t) => {
-        if (String(t.ticket) === String(ticket)) {
-          return {
-            ...t,
-            status: 'CLOSED',
-            profit: closeProfit,
-            closeTime: new Date().toISOString(),
-            closePrice: t.currentPrice
-          };
-        }
-        if (childTickets.includes(t.ticket)) {
-          return {
-            ...t,
-            status: 'CLOSED',
-            profit: Number((closeProfit * (t.lots / (parentTrade.lots || 1))).toFixed(2)),
-            closeTime: new Date().toISOString(),
-            closePrice: t.currentPrice
-          };
-        }
-        return t;
-      })
-    );
-
-    // Update mappings
-    setTradeMappings((prev) =>
-      prev.map((m) => {
-        if (m.parentTradeTicket === ticket) {
-          return {
-            ...m,
-            status: 'CLOSED' as any
-          };
-        }
-        return m;
-      })
-    );
-
-    // Update parentChildLinks profit
-    setParentChildLinks((prev) =>
-      prev.map((l) => {
-        const ct = childTradesToClose.find((c) => c.accountId === l.childAccountId);
-        if (ct) {
-          const addedProfit = Number((closeProfit * (ct.lots / (parentTrade.lots || 1))).toFixed(2));
-          return {
-            ...l,
-            totalProfitUSD: Number((l.totalProfitUSD + addedProfit).toFixed(2)),
-            lastSyncAt: new Date().toISOString()
-          };
-        }
-        return l;
-      })
-    );
-
-    const log: SyncLog = {
-      id: `log_close_${Date.now()}`,
-      timestamp: new Date().toISOString(),
-      eventType: 'POSITION_CLOSED_SYNC',
-      level: 'success',
-      details: `Parent ticket #${ticket} closed in profit (+$${closeProfit.toFixed(2)}). Successfully closed ${childTickets.length} mapped follower positions.`,
-      ticket
-    };
-    setSyncLogs((prev) => [log, ...prev]);
-
-    // Audit log
-    addAuditLog({
-      actorId: currentUser.id,
-      actorName: currentUser.fullName,
-      actorRole: currentUser.role,
-      action: 'SIMULATED_TRADE_CLOSED',
-      targetResource: 'MT5Trade',
-      targetId: String(ticket),
-      result: 'success',
-      details: `Closed parent trade #${ticket} (${parentTrade.symbol}) with +$${closeProfit.toFixed(2)} profit. Synchronized close across ${childTickets.length} follower child accounts.`
-    });
-
-    // Notification
-    const closeNotif: PlatformNotification = {
-      id: `notif_${Date.now()}`,
-      targetRole: 'all',
-      title: `Position #${ticket} Closed`,
-      message: `Closed parent trade #${ticket} (${parentTrade.symbol}) with +$${closeProfit.toFixed(2)} profit across ${childTickets.length} follower(s).`,
-      type: 'info',
-      timestamp: new Date().toISOString(),
-      read: false
-    };
-    setNotifications((prev) => [closeNotif, ...prev]);
-
-    return {
-      success: true,
-      message: `Parent trade #${ticket} and ${childTickets.length} follower position(s) closed successfully in profit (+$${closeProfit.toFixed(2)}).`,
-      closedTicket: ticket,
-      childCount: childTickets.length
-    };
-  };
-
-  const simulateErrorEvent = (scenario: 'slippage' | 'margin' | 'disconnect') => {
-    if (scenario === 'slippage') {
-      const log: SyncLog = {
-        id: `log_err_${Date.now()}`,
-        timestamp: new Date().toISOString(),
-        eventType: 'SLIPPAGE_PROTECTION_TRIGGERED',
-        level: 'warn',
-        details: 'High-frequency news spike detected (4.2 pips deviation on XAUUSD). Automated slippage filter aborted 2 follower orders to protect equity.'
-      };
-      setSyncLogs((prev) => [log, ...prev]);
-    } else if (scenario === 'margin') {
-      const log: SyncLog = {
-        id: `log_err_${Date.now()}`,
-        timestamp: new Date().toISOString(),
-        eventType: 'INSUFFICIENT_MARGIN_REJECT',
-        level: 'warn',
-        details: 'Trader Child #7729103 rejected order due to broker leverage margin threshold ($180 available vs $420 required). Handled safely without hanging order.'
-      };
-      setSyncLogs((prev) => [log, ...prev]);
-    } else if (scenario === 'disconnect') {
-      // Simulate disconnect of child 2
-      setMt5Accounts((prev) =>
-        prev.map((acc) => {
-          if (acc.id === 'mt5_child_2') {
-            return {
-              ...acc,
-              connectionStatus: 'disconnected',
-              pingMs: 0,
-              errorMessage: 'Broker VPS Connection Reset by Peer (WSAECONNRESET)'
-            };
-          }
-          return acc;
-        })
-      );
-      const log: SyncLog = {
-        id: `log_err_${Date.now()}`,
-        timestamp: new Date().toISOString(),
-        eventType: 'TERMINAL_SOCKET_DROPPED',
-        level: 'error',
-        details: 'Child Terminal #7729103 lost socket connection with Eightcap-Real03. Fail-safe triggered: Trade copying paused.'
-      };
-      setSyncLogs((prev) => [log, ...prev]);
-      setNotifications((prev) => [
-        {
-          id: `notif_${Date.now()}`,
-          targetRole: 'trader',
-          title: 'Terminal Disconnected Alert',
-          message: 'Your Eightcap MT5 account was disconnected unexpectedly. Automatic re-polling started.',
-          type: 'error',
-          timestamp: new Date().toISOString(),
-          read: false
-        },
-        ...prev
-      ]);
-    }
-  };
-
   const clearSyncLogs = () => {
     setSyncLogs([]);
-  };
-
-  const resetDemoData = () => {
-    localStorage.clear();
-    setUsers(INITIAL_USERS);
-    setCurrentUser(INITIAL_USERS[0]);
-    setMt5Accounts(INITIAL_MT5_ACCOUNTS);
-    setMentorProfiles(INITIAL_MENTOR_PROFILES);
-    setSubscriptionPlans(INITIAL_PLANS);
-    setSubscriptions(INITIAL_SUBSCRIPTIONS);
-    setParentChildLinks(INITIAL_PARENT_CHILD_LINKS);
-    setTrades(INITIAL_OPEN_TRADES);
-    setTradeMappings(INITIAL_TRADE_MAPPINGS);
-    setSyncLogs(INITIAL_SYNC_LOGS);
-    setSystemHealth(INITIAL_SYSTEM_HEALTH);
-    setNotifications(INITIAL_NOTIFICATIONS);
   };
 
   const markNotificationRead = (id: string) => {
@@ -3347,29 +3482,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: true };
   };
 
-  const seedDemoAccounts = () => {
-    const existingAccNumbers = new Set(mt5Accounts.map((a) => a.accountNumber));
-    const accountsToAdd: MT5Account[] = [];
-    const usersToAdd: User[] = [];
-
-    for (const item of STANDARD_DEMO_ACCOUNTS) {
-      if (!existingAccNumbers.has(item.account.accountNumber)) {
-        accountsToAdd.push(item.account);
-        usersToAdd.push(item.owner);
-      }
-    }
-
-    const nextAccounts = [...accountsToAdd, ...mt5Accounts];
-    const nextUsers = [...usersToAdd, ...users.filter((u) => !usersToAdd.some((nu) => nu.id === u.id))];
-
-    setMt5Accounts(nextAccounts);
-    setUsers(nextUsers);
-
-    localStorage.setItem('tradesync_mt5_accounts', JSON.stringify(nextAccounts));
-    localStorage.setItem('tradesync_users', JSON.stringify(nextUsers));
-
-    return { createdCount: accountsToAdd.length, accounts: nextAccounts };
-  };
+  const {
+    simulateParentOrder,
+    simulateParentClose,
+    simulateErrorEvent,
+    resetDemoData,
+    seedDemoAccounts,
+  } = createDemoSimulationActions({
+    isCloudMode,
+    currentUser,
+    users,
+    mt5Accounts,
+    parentChildLinks,
+    trades,
+    tradeMappings,
+    setUsers,
+    setCurrentUser,
+    setMt5Accounts,
+    setMentorProfiles,
+    setSubscriptionPlans,
+    setSubscriptions,
+    setParentChildLinks,
+    setTrades,
+    setTradeMappings,
+    setSyncLogs,
+    setSystemHealth,
+    setNotifications,
+    addAuditLog,
+  });
 
   return (
     <AppContext.Provider

@@ -12,6 +12,24 @@ import {
   mapDbTradeToTrade,
   sanitizeTradeComment,
 } from '../src/context/cloudStateUtils.js';
+import {
+  createInitialAppState,
+  createDemoSimulationActions,
+} from '../src/context/AppContext.js';
+import {
+  INITIAL_USERS,
+  INITIAL_MT5_ACCOUNTS,
+  INITIAL_MENTOR_PROFILES,
+  INITIAL_PLANS,
+  INITIAL_SUBSCRIPTIONS,
+  INITIAL_PARENT_CHILD_LINKS,
+  INITIAL_OPEN_TRADES,
+  INITIAL_TRADE_MAPPINGS,
+  INITIAL_SYNC_LOGS,
+  INITIAL_SYSTEM_HEALTH,
+  INITIAL_NOTIFICATIONS,
+} from '../src/data/mockData.js';
+import { STANDARD_DEMO_ACCOUNTS } from '../src/services/mt5AdminService.js';
 
 interface DbState {
   profiles: Record<string, any>[];
@@ -1168,6 +1186,326 @@ async function runTests() {
     );
 
     console.log('[PASS] FIX 3: Student registration UI, notifications fallback, and searchable trade comments verified.');
+
+    // =========================================================================
+    // FIX 4: Local Demo / Simulation Mode Defense-in-Depth Hardening (PDF Point 10)
+    // =========================================================================
+    const originalLocalStorage = (globalThis as any).localStorage;
+    try {
+      const storageMap = new Map<string, string>();
+      let getItemCount = 0;
+      let setItemCount = 0;
+      let clearCount = 0;
+
+      const resetStorageMetrics = () => {
+        getItemCount = 0;
+        setItemCount = 0;
+        clearCount = 0;
+      };
+
+      (globalThis as any).localStorage = {
+        getItem(key: string) {
+          getItemCount += 1;
+          return storageMap.has(key) ? storageMap.get(key)! : null;
+        },
+        setItem(key: string, value: string) {
+          setItemCount += 1;
+          storageMap.set(key, String(value));
+        },
+        removeItem(key: string) {
+          storageMap.delete(key);
+        },
+        clear() {
+          clearCount += 1;
+          storageMap.clear();
+        },
+      };
+
+      // Poison localStorage with fake demo records before Cloud Mode initialization
+      storageMap.set('tradesync_users', JSON.stringify(INITIAL_USERS));
+      storageMap.set('tradesync_mt5_accounts', JSON.stringify(INITIAL_MT5_ACCOUNTS));
+      storageMap.set('tradesync_mentor_profiles', JSON.stringify(INITIAL_MENTOR_PROFILES));
+      storageMap.set('tradesync_plans', JSON.stringify(INITIAL_PLANS));
+      storageMap.set('tradesync_subscriptions', JSON.stringify(INITIAL_SUBSCRIPTIONS));
+      storageMap.set('tradesync_links', JSON.stringify(INITIAL_PARENT_CHILD_LINKS));
+      storageMap.set('tradesync_trades', JSON.stringify(INITIAL_OPEN_TRADES));
+      storageMap.set('tradesync_trade_mappings', JSON.stringify(INITIAL_TRADE_MAPPINGS));
+      storageMap.set('tradesync_sync_logs', JSON.stringify(INITIAL_SYNC_LOGS));
+      storageMap.set('tradesync_audit_logs', JSON.stringify([{ id: 'poison_audit' }]));
+      storageMap.set('tradesync_health', JSON.stringify(INITIAL_SYSTEM_HEALTH));
+      storageMap.set('tradesync_notifications', JSON.stringify(INITIAL_NOTIFICATIONS));
+
+      const cloudAuthUser: any = {
+        id: traderId,
+        email: 'student1@tradesync.local',
+        fullName: 'Student One',
+        role: 'trader',
+        status: 'active',
+        createdAt: nowIso,
+      };
+
+      resetStorageMetrics();
+      const cloudInit = createInitialAppState({ isCloudMode: true, authUser: cloudAuthUser });
+      assert.strictEqual(getItemCount, 0, 'Cloud Mode initializer must never call localStorage.getItem');
+      assert.strictEqual(cloudInit.currentUser.id, traderId);
+      assert.strictEqual(cloudInit.currentUser.role, 'trader');
+      assert.deepStrictEqual(cloudInit.users, [cloudAuthUser]);
+      assert.deepStrictEqual(cloudInit.mt5Accounts, []);
+      assert.deepStrictEqual(cloudInit.mentorProfiles, []);
+      assert.deepStrictEqual(cloudInit.subscriptionPlans, []);
+      assert.deepStrictEqual(cloudInit.subscriptions, []);
+      assert.deepStrictEqual(cloudInit.parentChildLinks, []);
+      assert.deepStrictEqual(cloudInit.trades, []);
+      assert.deepStrictEqual(cloudInit.tradeMappings, []);
+      assert.deepStrictEqual(cloudInit.syncLogs, []);
+      assert.deepStrictEqual(cloudInit.auditLogs, []);
+      assert.deepStrictEqual(cloudInit.notifications, []);
+
+      resetStorageMetrics();
+      const cloudFallbackInit = createInitialAppState({ isCloudMode: true, authUser: null });
+      assert.strictEqual(getItemCount, 0, 'Cloud Mode initializer with null authUser must still skip localStorage');
+      assert.strictEqual(cloudFallbackInit.currentUser.role, 'trader');
+      assert.strictEqual(cloudFallbackInit.currentUser.status, 'pending');
+      assert.deepStrictEqual(cloudFallbackInit.users, []);
+
+      // Cloud Mode simulation/demo guard tests
+      const cloudAccounts: any[] = [
+        {
+          id: parentAccId,
+          userId: mentorId,
+          accountNumber: '99001122',
+          brokerName: 'XM Global',
+          brokerServer: 'XMGlobal-MT5 7',
+          accountRole: 'parent',
+          accountType: 'demo',
+          balance: 100000,
+          equity: 100000,
+          margin: 0,
+          freeMargin: 100000,
+          currency: 'USD',
+          leverage: 500,
+          connectionStatus: 'connected',
+          pingMs: 12,
+          isInvestorPassword: false,
+          autoTradingEnabled: true,
+          lastSync: nowIso,
+        },
+      ];
+      const cloudTrades: any[] = [
+        {
+          id: 'cloud_trade_1',
+          ticket: 9001,
+          accountId: parentAccId,
+          symbol: 'XAUUSD',
+          type: 'BUY',
+          lots: 1.0,
+          openPrice: 2650,
+          currentPrice: 2652,
+          profit: 200,
+          openTime: nowIso,
+          status: 'OPEN',
+          magicNumber: 7701,
+        },
+      ];
+      const cloudLinks: any[] = [
+        {
+          id: assignId,
+          mentorId,
+          traderId,
+          mentorName: 'Gold Master Mentor',
+          traderName: 'Student One',
+          parentAccountId: parentAccId,
+          childAccountId: childAccId,
+          status: 'active',
+          lotSettings: {
+            mode: 'parent_lot',
+            customType: 'multiplier',
+            multiplier: 1,
+            fixedLot: 0.1,
+            riskPercent: 1,
+            syncSlTp: true,
+            copyPendingOrders: false,
+          },
+          linkedAt: nowIso,
+          totalTradesCopied: 3,
+          totalProfitUSD: 120,
+          lastSyncAt: nowIso,
+        },
+      ];
+
+      let cloudSetterCalls = 0;
+      let cloudAuditCalls = 0;
+      const trackNoopSetter = <T>(val: T): React.Dispatch<React.SetStateAction<T>> => {
+        let stateVal = val;
+        return (updater: React.SetStateAction<T>) => {
+          cloudSetterCalls += 1;
+          stateVal = typeof updater === 'function' ? (updater as (p: T) => T)(stateVal) : updater;
+        };
+      };
+
+      const cloudSimActions = createDemoSimulationActions({
+        isCloudMode: true,
+        currentUser: cloudAuthUser,
+        users: [cloudAuthUser],
+        mt5Accounts: cloudAccounts,
+        parentChildLinks: cloudLinks,
+        trades: cloudTrades,
+        tradeMappings: [],
+        setUsers: trackNoopSetter<any[]>([cloudAuthUser]),
+        setCurrentUser: trackNoopSetter<any>(cloudAuthUser),
+        setMt5Accounts: trackNoopSetter<any[]>(cloudAccounts),
+        setMentorProfiles: trackNoopSetter<any[]>([]),
+        setSubscriptionPlans: trackNoopSetter<any[]>([]),
+        setSubscriptions: trackNoopSetter<any[]>([]),
+        setParentChildLinks: trackNoopSetter<any[]>(cloudLinks),
+        setTrades: trackNoopSetter<any[]>(cloudTrades),
+        setTradeMappings: trackNoopSetter<any[]>([]),
+        setSyncLogs: trackNoopSetter<any[]>([]),
+        setSystemHealth: trackNoopSetter<any>(cloudInit.systemHealth),
+        setNotifications: trackNoopSetter<any[]>([]),
+        addAuditLog: () => {
+          cloudAuditCalls += 1;
+        },
+      });
+
+      resetStorageMetrics();
+      const cloudOrderRes = cloudSimActions.simulateParentOrder('XAUUSD', 'BUY', 1.0);
+      assert.strictEqual(cloudOrderRes.success, false, 'simulateParentOrder must be blocked in Cloud Mode');
+      const cloudCloseRes = cloudSimActions.simulateParentClose(9001);
+      assert.strictEqual(cloudCloseRes.success, false, 'simulateParentClose must be blocked in Cloud Mode');
+      cloudSimActions.simulateErrorEvent('disconnect');
+      cloudSimActions.simulateErrorEvent('slippage');
+      cloudSimActions.simulateErrorEvent('margin');
+      cloudSimActions.resetDemoData();
+      const cloudSeedRes = cloudSimActions.seedDemoAccounts();
+      assert.strictEqual(cloudSeedRes.createdCount, 0, 'seedDemoAccounts must create 0 accounts in Cloud Mode');
+      assert.deepStrictEqual(cloudSeedRes.accounts, cloudAccounts);
+      assert.strictEqual(cloudSetterCalls, 0, 'Cloud Mode must block all demo state mutations');
+      assert.strictEqual(cloudAuditCalls, 0, 'Cloud Mode must block demo audit log writes');
+      assert.strictEqual(clearCount, 0, 'Cloud Mode resetDemoData must never clear localStorage');
+      assert.strictEqual(setItemCount, 0, 'Cloud Mode seedDemoAccounts must never write to localStorage');
+      assert.strictEqual(cloudTrades[0].status, 'OPEN', 'Cloud trade status must remain untouched');
+
+      // Local Demo Mode preservation tests
+      resetStorageMetrics();
+      const localPopulatedInit = createInitialAppState({ isCloudMode: false });
+      assert.ok(getItemCount > 0, 'Local Demo Mode initializer should read from localStorage');
+      assert.strictEqual(localPopulatedInit.currentUser.id, INITIAL_USERS[0].id);
+      assert.strictEqual(localPopulatedInit.mt5Accounts.length, INITIAL_MT5_ACCOUNTS.length);
+
+      storageMap.clear();
+      resetStorageMetrics();
+      const localDefaultInit = createInitialAppState({ isCloudMode: false });
+      assert.ok(getItemCount > 0, 'Local Demo Mode checks localStorage even when empty before falling back');
+      assert.strictEqual(localDefaultInit.users.length, INITIAL_USERS.length);
+      assert.strictEqual(localDefaultInit.trades.length, INITIAL_OPEN_TRADES.length);
+
+      let demoUsers = [...INITIAL_USERS];
+      let demoCurrentUser = INITIAL_USERS[0];
+      let demoAccounts = [...INITIAL_MT5_ACCOUNTS];
+      let demoMentorProfiles = [...INITIAL_MENTOR_PROFILES];
+      let demoPlans = [...INITIAL_PLANS];
+      let demoSubscriptions = [...INITIAL_SUBSCRIPTIONS];
+      let demoLinks = [...INITIAL_PARENT_CHILD_LINKS];
+      let demoTrades = [...INITIAL_OPEN_TRADES];
+      let demoMappings = [...INITIAL_TRADE_MAPPINGS];
+      let demoSyncLogs = [...INITIAL_SYNC_LOGS];
+      let demoHealth = { ...INITIAL_SYSTEM_HEALTH };
+      let demoNotifications = [...INITIAL_NOTIFICATIONS];
+      const demoAuditLogs: any[] = [];
+
+      const applyUpdater = <T>(current: T, updater: React.SetStateAction<T>): T =>
+        typeof updater === 'function' ? (updater as (prev: T) => T)(current) : updater;
+
+      const buildLocalDemoActions = () =>
+        createDemoSimulationActions({
+          isCloudMode: false,
+          currentUser: demoCurrentUser,
+          users: demoUsers,
+          mt5Accounts: demoAccounts,
+          parentChildLinks: demoLinks,
+          trades: demoTrades,
+          tradeMappings: demoMappings,
+          setUsers: (u) => { demoUsers = applyUpdater(demoUsers, u); },
+          setCurrentUser: (u) => { demoCurrentUser = applyUpdater(demoCurrentUser, u); },
+          setMt5Accounts: (u) => { demoAccounts = applyUpdater(demoAccounts, u); },
+          setMentorProfiles: (u) => { demoMentorProfiles = applyUpdater(demoMentorProfiles, u); },
+          setSubscriptionPlans: (u) => { demoPlans = applyUpdater(demoPlans, u); },
+          setSubscriptions: (u) => { demoSubscriptions = applyUpdater(demoSubscriptions, u); },
+          setParentChildLinks: (u) => { demoLinks = applyUpdater(demoLinks, u); },
+          setTrades: (u) => { demoTrades = applyUpdater(demoTrades, u); },
+          setTradeMappings: (u) => { demoMappings = applyUpdater(demoMappings, u); },
+          setSyncLogs: (u) => { demoSyncLogs = applyUpdater(demoSyncLogs, u); },
+          setSystemHealth: (u) => { demoHealth = applyUpdater(demoHealth, u); },
+          setNotifications: (u) => { demoNotifications = applyUpdater(demoNotifications, u); },
+          addAuditLog: (entry) => {
+            demoAuditLogs.unshift({
+              ...entry,
+              id: `audit_test_${demoAuditLogs.length + 1}`,
+              timestamp: new Date().toISOString(),
+            });
+          },
+        });
+
+      const localOrderRes = buildLocalDemoActions().simulateParentOrder('XAUUSD', 'BUY', 0.5);
+      assert.strictEqual(localOrderRes.success, true, 'simulateParentOrder must succeed in Local Demo Mode');
+      assert.ok(typeof localOrderRes.ticket === 'number');
+      assert.ok((localOrderRes.childCount ?? 0) >= 1, 'Local Demo order should mirror to connected demo child accounts');
+      assert.ok(
+        demoTrades.some((t) => t.ticket === localOrderRes.ticket && t.status === 'OPEN'),
+        'Local Demo parent trade must be added as OPEN'
+      );
+      assert.ok(
+        demoMappings.some((m) => m.parentTradeTicket === localOrderRes.ticket),
+        'Local Demo trade mappings must be created'
+      );
+      assert.ok(demoAuditLogs.some((a) => a.action === 'SIMULATED_TRADE_DISPATCHED'));
+
+      const localCloseRes = buildLocalDemoActions().simulateParentClose(localOrderRes.ticket!);
+      assert.strictEqual(localCloseRes.success, true, 'simulateParentClose must succeed in Local Demo Mode');
+      assert.strictEqual(localCloseRes.closedTicket, localOrderRes.ticket);
+      const closedParent = demoTrades.find((t) => t.ticket === localOrderRes.ticket);
+      assert.strictEqual(closedParent?.status, 'CLOSED');
+      assert.ok(demoAuditLogs.some((a) => a.action === 'SIMULATED_TRADE_CLOSED'));
+
+      const logsBeforeErr = demoSyncLogs.length;
+      const notifsBeforeErr = demoNotifications.length;
+      buildLocalDemoActions().simulateErrorEvent('disconnect');
+      assert.strictEqual(demoSyncLogs.length, logsBeforeErr + 1);
+      assert.strictEqual(demoNotifications.length, notifsBeforeErr + 1);
+      assert.strictEqual(
+        demoAccounts.find((a) => a.id === 'mt5_child_2')?.connectionStatus,
+        'disconnected',
+        'Local Demo disconnect simulation must update mt5_child_2'
+      );
+
+      resetStorageMetrics();
+      const localSeedRes = buildLocalDemoActions().seedDemoAccounts();
+      assert.strictEqual(
+        localSeedRes.createdCount,
+        STANDARD_DEMO_ACCOUNTS.length,
+        'seedDemoAccounts must add missing standard demo accounts in Local Demo Mode'
+      );
+      assert.strictEqual(setItemCount, 2, 'seedDemoAccounts must persist accounts & users to localStorage in Local Demo Mode');
+      assert.ok(storageMap.has('tradesync_mt5_accounts'));
+      assert.ok(storageMap.has('tradesync_users'));
+
+      resetStorageMetrics();
+      buildLocalDemoActions().resetDemoData();
+      assert.strictEqual(clearCount, 1, 'resetDemoData must clear localStorage in Local Demo Mode');
+      assert.strictEqual(demoAccounts.length, INITIAL_MT5_ACCOUNTS.length);
+      assert.strictEqual(demoTrades.length, INITIAL_OPEN_TRADES.length);
+      assert.strictEqual(demoUsers.length, INITIAL_USERS.length);
+      assert.strictEqual(demoCurrentUser.id, INITIAL_USERS[0].id);
+    } finally {
+      if (originalLocalStorage === undefined) {
+        delete (globalThis as any).localStorage;
+      } else {
+        (globalThis as any).localStorage = originalLocalStorage;
+      }
+    }
+
+    console.log('[PASS] FIX 4: Cloud Mode simulation/localStorage guards enforced and Local Demo Mode preserved.');
     console.log('\nALL P0 STUDENT PRIVACY & LOT ENFORCEMENT TESTS PASSED.');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
