@@ -52,10 +52,12 @@ RETURNS BOOLEAN
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
-SET search_path = public, auth
+SET search_path = pg_catalog, public, auth
 AS $$
+DECLARE
+    v_uid UUID := auth.uid();
 BEGIN
-    IF auth.uid() IS NULL OR p_trade_id IS NULL THEN
+    IF v_uid IS NULL OR p_trade_id IS NULL THEN
         RETURN FALSE;
     END IF;
 
@@ -63,7 +65,7 @@ BEGIN
         SELECT 1
         FROM public.trades t
         WHERE t.id = p_trade_id
-          AND t.user_id = auth.uid()
+          AND t.user_id = v_uid
     );
 END;
 $$;
@@ -73,10 +75,12 @@ RETURNS BOOLEAN
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
-SET search_path = public, auth
+SET search_path = pg_catalog, public, auth
 AS $$
+DECLARE
+    v_uid UUID := auth.uid();
 BEGIN
-    IF auth.uid() IS NULL OR p_trade_id IS NULL THEN
+    IF v_uid IS NULL OR p_trade_id IS NULL THEN
         RETURN FALSE;
     END IF;
 
@@ -84,6 +88,7 @@ BEGIN
         SELECT 1
         FROM public.trades t
         WHERE t.id = p_trade_id
+          AND t.user_id IS NOT NULL
           AND public.is_mentor_of(t.user_id)
     );
 END;
@@ -94,34 +99,40 @@ RETURNS BOOLEAN
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
-SET search_path = public, auth
+SET search_path = pg_catalog, public, auth
 AS $$
+DECLARE
+    v_uid UUID := auth.uid();
 BEGIN
-    IF auth.uid() IS NULL OR p_mentor_id IS NULL THEN
+    IF v_uid IS NULL OR p_mentor_id IS NULL THEN
         RETURN FALSE;
     END IF;
 
     RETURN EXISTS (
         SELECT 1
         FROM public.mentor_assignments ma
-        WHERE ma.trader_id = auth.uid()
+        WHERE ma.trader_id = v_uid
           AND ma.mentor_id = p_mentor_id
           AND ma.status = 'active'
     );
 END;
 $$;
 
+ALTER FUNCTION public.is_trade_owner(UUID) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public.is_trade_owner(UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.is_trade_owner(UUID) TO authenticated, service_role, postgres;
 
+ALTER FUNCTION public.is_mentor_of_trade_owner(UUID) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public.is_mentor_of_trade_owner(UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.is_mentor_of_trade_owner(UUID) TO authenticated, service_role, postgres;
 
+ALTER FUNCTION public.is_assigned_mentor(UUID) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public.is_assigned_mentor(UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.is_assigned_mentor(UUID) TO authenticated, service_role, postgres;
 
 -- Update dependent RLS policies on public.trade_feedback so authenticated
--- feedback reads and mentor inserts remain compatible after trades ACL revoke.
+-- feedback reads and mentor inserts remain compatible after trades ACL revoke,
+-- preserving exact 1:1 authorization parity with Migration 01.
 DROP POLICY IF EXISTS "trade_feedback_select_policy" ON public.trade_feedback;
 CREATE POLICY "trade_feedback_select_policy"
     ON public.trade_feedback FOR SELECT
@@ -143,7 +154,8 @@ CREATE POLICY "trade_feedback_insert_policy"
     );
 
 -- Update dependent RLS policy on public.profiles so authenticated profile reads
--- remain compatible after mentor_assignments ACL revoke.
+-- remain compatible after mentor_assignments ACL revoke, preserving exact 1:1
+-- authorization parity with Migration 01.
 DROP POLICY IF EXISTS "profiles_select_policy" ON public.profiles;
 CREATE POLICY "profiles_select_policy"
     ON public.profiles FOR SELECT
@@ -151,7 +163,7 @@ CREATE POLICY "profiles_select_policy"
         auth.uid() = id
         OR public.is_admin()
         OR public.is_mentor_of(id)
-        OR public.is_assigned_mentor(id)
+        OR public.is_assigned_mentor(public.profiles.id)
     );
 
 -- ------------------------------------------------------------------------------
@@ -187,6 +199,7 @@ BEGIN
             JOIN pg_namespace ns ON ns.oid = cls.relnamespace
             WHERE ns.nspname = 'public'
               AND cls.relname = v_table_name
+              AND cls.relkind IN ('r', 'p')
               AND att.attnum > 0
               AND NOT att.attisdropped
         LOOP

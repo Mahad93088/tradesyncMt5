@@ -70,6 +70,14 @@ function runTests() {
     'All four tables must have ALL PRIVILEGES revoked from PUBLIC, anon, and authenticated'
   );
   assert.ok(
+    sql.includes("AND cls.relkind IN ('r', 'p')"),
+    'pg_attribute sweep must filter relkind IN (\'r\', \'p\') for ordinary/partitioned tables'
+  );
+  assert.ok(
+    sql.includes('AND att.attnum > 0') && sql.includes('AND NOT att.attisdropped'),
+    'pg_attribute sweep must cover every active non-dropped column'
+  );
+  assert.ok(
     sql.includes("'REVOKE ALL (%I) ON TABLE public.%I FROM PUBLIC, anon, authenticated;'"),
     'Migration 14 must revoke all column-level ACLs from PUBLIC, anon, and authenticated via pg_attribute'
   );
@@ -78,7 +86,12 @@ function runTests() {
     false,
     'Migration 14 must not grant any direct table or column SELECT on restricted tables to anon or authenticated'
   );
-  console.log('[PASS] 2. Table-level REVOKE ALL + pg_attribute column ACL sweep verified.');
+  assert.strictEqual(
+    /(?:REVOKE|GRANT)\s+[^;]*\bON\s+TABLE\b[^;]*(public\.trade_feedback|public\.profiles)/i.test(sql),
+    false,
+    'Migration 14 must not alter table privileges on public.trade_feedback or public.profiles'
+  );
+  console.log('[PASS] 2. Table-level REVOKE ALL + pg_attribute column ACL sweep + zero unintended privilege changes verified.');
 
   // ---------------------------------------------------------------------------
   // 3. Backend service_role, postgres & claim_pending_instructions Compatibility
@@ -104,7 +117,7 @@ function runTests() {
   console.log('[PASS] 3. postgres, service_role, and claim_pending_instructions RPC privileges verified.');
 
   // ---------------------------------------------------------------------------
-  // 4. Dependent RLS Compatibility (public.trade_feedback & public.profiles)
+  // 4. Hardened SECURITY DEFINER Helpers & Migration 01 Policy Parity
   // ---------------------------------------------------------------------------
   for (const fnName of ['is_trade_owner', 'is_mentor_of_trade_owner', 'is_assigned_mentor']) {
     assert.ok(
@@ -113,10 +126,21 @@ function runTests() {
     );
     assert.ok(
       new RegExp(
-        `CREATE OR REPLACE FUNCTION public\\.${fnName}\\([\\s\\S]*?RETURNS BOOLEAN[\\s\\S]*?SECURITY DEFINER[\\s\\S]*?SET search_path = public, auth`,
+        `CREATE OR REPLACE FUNCTION public\\.${fnName}\\([\\s\\S]*?RETURNS BOOLEAN[\\s\\S]*?SECURITY DEFINER[\\s\\S]*?SET search_path = pg_catalog, public, auth`,
         'm'
       ).test(sql),
-      `public.${fnName} must be RETURNS BOOLEAN SECURITY DEFINER with SET search_path = public, auth`
+      `public.${fnName} must be RETURNS BOOLEAN SECURITY DEFINER with SET search_path = pg_catalog, public, auth`
+    );
+    assert.ok(
+      new RegExp(
+        `CREATE OR REPLACE FUNCTION public\\.${fnName}\\([\\s\\S]*?v_uid UUID := auth\\.uid\\(\\);[\\s\\S]*?IF v_uid IS NULL OR p_`,
+        'm'
+      ).test(sql),
+      `public.${fnName} must handle NULL auth.uid() and NULL parameter safely`
+    );
+    assert.ok(
+      sql.includes(`ALTER FUNCTION public.${fnName}(UUID) OWNER TO postgres;`),
+      `public.${fnName} must set trusted OWNER TO postgres`
     );
     assert.ok(
       sql.includes(`REVOKE ALL ON FUNCTION public.${fnName}(UUID) FROM PUBLIC, anon;`),
@@ -128,21 +152,26 @@ function runTests() {
     );
   }
 
+  // Exact Migration 01 authorization condition parity checks
   assert.ok(
-    /CREATE POLICY "trade_feedback_select_policy"[\s\S]*?public\.is_trade_owner\(trade_feedback\.trade_id\)/m.test(sql),
-    'trade_feedback_select_policy must use public.is_trade_owner()'
-  );
-  assert.ok(
-    /CREATE POLICY "trade_feedback_insert_policy"[\s\S]*?public\.is_mentor_of_trade_owner\(trade_feedback\.trade_id\)/m.test(
+    /CREATE POLICY "trade_feedback_select_policy"[\s\S]*?author_id = auth\.uid\(\)[\s\S]*?OR public\.is_admin\(\)[\s\S]*?OR public\.is_trade_owner\(trade_feedback\.trade_id\)/m.test(
       sql
     ),
-    'trade_feedback_insert_policy must use public.is_mentor_of_trade_owner()'
+    'trade_feedback_select_policy must preserve author_id = auth.uid(), is_admin(), and trade owner check'
   );
   assert.ok(
-    /CREATE POLICY "profiles_select_policy"[\s\S]*?public\.is_assigned_mentor\(id\)/m.test(sql),
-    'profiles_select_policy must use public.is_assigned_mentor()'
+    /CREATE POLICY "trade_feedback_insert_policy"[\s\S]*?public\.is_admin\(\)[\s\S]*?author_id = auth\.uid\(\)[\s\S]*?AND public\.is_mentor_of_trade_owner\(trade_feedback\.trade_id\)/m.test(
+      sql
+    ),
+    'trade_feedback_insert_policy must preserve is_admin() and active mentor of trade owner check'
   );
-  console.log('[PASS] 4. trade_feedback and profiles dependent RLS helper updates verified.');
+  assert.ok(
+    /CREATE POLICY "profiles_select_policy"[\s\S]*?auth\.uid\(\) = id[\s\S]*?OR public\.is_admin\(\)[\s\S]*?OR public\.is_mentor_of\(id\)[\s\S]*?OR public\.is_assigned_mentor\(public\.profiles\.id\)/m.test(
+      sql
+    ),
+    'profiles_select_policy must preserve self, is_admin(), is_mentor_of(id), and assigned mentor check'
+  );
+  console.log('[PASS] 4. Hardened SECURITY DEFINER helpers & Migration 01 RLS parity verified.');
 
   // ---------------------------------------------------------------------------
   // 5. Frontend PostgREST Dependency & Realtime Polling Fallback Audit
