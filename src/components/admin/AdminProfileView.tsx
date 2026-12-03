@@ -82,7 +82,7 @@ export const AdminProfileView: React.FC = () => {
             <span className="text-[11px] text-slate-500 block">Authorization Engine</span>
             <span className="font-semibold text-emerald-700 mt-0.5 flex items-center gap-1">
               <ShieldCheck className="h-3.5 w-3.5" />
-              {isCloudMode ? 'Supabase RLS + JWT' : 'Local Demo Sandbox'}
+              Supabase RLS + JWT
             </span>
           </div>
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">

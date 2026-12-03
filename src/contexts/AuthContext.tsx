@@ -61,16 +61,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isRecoveryMode, setIsRecoveryMode] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [demoSandboxActive, setDemoSandboxActive] = useState<boolean>(() => {
-    if (!configured) return true;
-    return localStorage.getItem('tradesync_demo_sandbox_entered') === 'true';
-  });
+  const [demoSandboxActive, setDemoSandboxActive] = useState<boolean>(false);
 
-  // Mode state: 'cloud' or 'demo'
-  const [isCloudMode, setIsCloudMode] = useState<boolean>(() => {
-    const saved = localStorage.getItem('tradesync_mode');
-    return configured && saved !== 'demo';
-  });
+  // Mode state: strictly Cloud Mode when configured
+  const [isCloudMode, setIsCloudMode] = useState<boolean>(() => configured);
 
   // Current active demo user when in demo mode
   const [demoUser, setDemoUser] = useState<User>(() => {

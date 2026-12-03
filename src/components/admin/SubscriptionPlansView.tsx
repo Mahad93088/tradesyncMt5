@@ -127,7 +127,7 @@ export const SubscriptionPlansView: React.FC = () => {
       message:
         res.message ||
         `Plan "${plan.name}" marked ${nextActive ? 'active' : 'inactive'}${
-          isCloudMode ? ' in Supabase' : ' in Demo Sandbox'
+          isCloudMode ? ' in Supabase' : ''
         }.`,
     });
   };
@@ -216,7 +216,7 @@ export const SubscriptionPlansView: React.FC = () => {
           type: 'success',
           message:
             res.message ||
-            `Created subscription plan "${name.trim()}"${isCloudMode ? ' in Supabase' : ' in Demo Sandbox'}.`,
+            `Created subscription plan "${name.trim()}"${isCloudMode ? ' in Supabase' : ''}.`,
         });
       }
       setIsModalOpen(false);

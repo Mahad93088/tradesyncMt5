@@ -39,7 +39,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
     signUp,
     signOut,
     resetPassword,
-    switchToDemoMode,
     switchToCloudMode,
   } = useAuth();
 
@@ -507,7 +506,7 @@ GRANT SELECT ON public.profiles TO anon;`;
                       : 'border-slate-700 bg-slate-800 text-slate-400'
                   }`}
                 >
-                  {isCloudMode ? 'Cloud Connected' : isConfigured ? 'Ready to Connect' : 'Demo Fallback'}
+                  {isCloudMode ? 'Cloud Connected' : isConfigured ? 'Ready to Connect' : 'Setup Required'}
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
@@ -633,7 +632,7 @@ GRANT SELECT ON public.profiles TO anon;`;
                     <div>
                       <p className="font-semibold">Supabase Environment Unconfigured</p>
                       <p className="text-slate-300 mt-0.5">
-                        <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_ANON_KEY</code> are not yet set in environment. You can explore the platform in <strong>Demo Simulator Mode</strong>, or configure keys in <code>.env</code> / AI Studio secrets.
+                        <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_ANON_KEY</code> are not yet set in environment. Configure keys in <code>.env</code> or environment secrets to enable cloud authentication.
                       </p>
                     </div>
                   </div>
@@ -688,25 +687,14 @@ GRANT SELECT ON public.profiles TO anon;`;
                 </button>
               </div>
 
-              <div className="pt-2 flex flex-col sm:flex-row gap-2.5">
+              <div className="pt-2">
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="flex-1 min-h-[42px] rounded-xl bg-[#3478F6] hover:bg-[#2563EB] disabled:opacity-50 py-2.5 text-xs font-semibold text-white transition-colors flex items-center justify-center gap-2"
+                  className="w-full min-h-[42px] rounded-xl bg-[#3478F6] hover:bg-[#2563EB] disabled:opacity-50 py-2.5 text-xs font-semibold text-white transition-colors flex items-center justify-center gap-2"
                 >
                   {submitting && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
                   <span>Sign In to Cloud</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    switchToDemoMode('admin');
-                    onClose();
-                  }}
-                  className="min-h-[42px] rounded-xl border border-[#263854] bg-[#101827] hover:bg-[#1E2E4A] px-4 py-2.5 text-xs font-medium text-slate-200 hover:text-white transition-colors"
-                >
-                  Use Demo Mode
                 </button>
               </div>
             </form>
@@ -963,7 +951,7 @@ GRANT SELECT ON public.profiles TO anon;`;
                 <div className="flex items-center justify-between pb-2 border-b border-slate-800">
                   <span className="text-xs font-semibold text-slate-400">Current App Session</span>
                   <span className="text-xs font-mono font-medium text-sky-400">
-                    {isAuthenticated ? 'Authenticated (Cloud)' : 'Unauthenticated (Demo Mode)'}
+                    {isAuthenticated ? 'Authenticated (Cloud)' : 'Not Signed In'}
                   </span>
                 </div>
 
@@ -983,7 +971,7 @@ GRANT SELECT ON public.profiles TO anon;`;
                   <div>
                     <span className="text-slate-500 block">Active Mode:</span>
                     <span className="text-slate-200 font-medium block">
-                      {isCloudMode ? 'Supabase PostgreSQL' : 'Browser LocalStorage Demo'}
+                      {isCloudMode ? 'Supabase PostgreSQL' : 'Not Connected'}
                     </span>
                   </div>
                   <div>
@@ -1042,10 +1030,10 @@ WHERE email = '${user.email || 'your-admin@email.com'}';`}
               <div className="rounded-xl border border-sky-900/40 bg-sky-950/30 p-4 space-y-2">
                 <h4 className="text-xs font-bold text-sky-200 flex items-center gap-2">
                   <Cloud className="h-4 w-4" />
-                  Migrate Local Demo Portfolio to Supabase
+                  Sync Cached Portfolio Data to Supabase
                 </h4>
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  Transfer existing MT5 demo accounts, trades, and configurations stored in your browser's local storage directly into persistent PostgreSQL tables under your authenticated user ID (<code>{user.id}</code>).
+                  Transfer any cached MT5 demo account or trade records from browser storage directly into persistent PostgreSQL tables under your authenticated user ID (<code>{user.id}</code>).
                 </p>
               </div>
 

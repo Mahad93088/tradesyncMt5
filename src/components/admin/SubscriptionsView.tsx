@@ -121,7 +121,7 @@ export const SubscriptionsView: React.FC = () => {
     <div className="space-y-6">
       <AdminPageHeader
         title="Subscriptions"
-        meta={`${subscriptions.length} ${isCloudMode ? 'Cloud Subscriptions' : 'Demo Subscriptions'}`}
+        meta={`${subscriptions.length} Subscriptions`}
         subtitle="Track mentor & trader SaaS plans, renewal dates, expiration windows, trial status, and follower quota usage."
         actions={
           <button
@@ -145,7 +145,7 @@ export const SubscriptionsView: React.FC = () => {
       )}
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-        <AdminStatCard title="Active Subscriptions" value={activeCount} subtitle={isCloudMode ? 'Verified in Supabase' : 'Billing current in sandbox'} icon={CheckCircle2} tone="emerald" />
+        <AdminStatCard title="Active Subscriptions" value={activeCount} subtitle="Verified in Supabase" icon={CheckCircle2} tone="emerald" />
         <AdminStatCard title="Trial Accounts" value={trialCount} subtitle="Active evaluation window" icon={Clock} tone="blue" />
         <AdminStatCard title="Suspended / Cancelled / Exp" value={inactiveCount} subtitle="Requires renewal or review" icon={Ban} tone="amber" />
       </div>

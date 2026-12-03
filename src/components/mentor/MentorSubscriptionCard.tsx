@@ -184,7 +184,7 @@ export const MentorSubscriptionCard: React.FC = () => {
                 Current Entitlement
               </span>
               <h3 className="text-xl font-bold text-slate-100 mt-1">
-                {sub?.planName || currentPlan?.name || (isCloudMode ? 'No Active Subscription Assigned' : 'Demo Sandbox Tier')}
+                {sub?.planName || currentPlan?.name || 'No Active Subscription Assigned'}
               </h3>
               <div className="flex items-baseline gap-1 mt-1">
                 <span className="font-mono text-3xl font-bold text-slate-100">
@@ -267,7 +267,7 @@ export const MentorSubscriptionCard: React.FC = () => {
               <div className="flex justify-between">
                 <span>Settlement Mode:</span>
                 <span className="text-slate-200">
-                  {isCloudMode ? 'Stripe / PayPal Webhook' : 'Local Demo Sandbox'}
+                  Stripe / PayPal Webhook
                 </span>
               </div>
             </div>

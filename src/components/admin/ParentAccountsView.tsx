@@ -235,16 +235,6 @@ export const ParentAccountsView: React.FC = () => {
             <span>Register Parent (XM / Custom)</span>
           </button>
 
-          {!isCloudMode && (
-            <button
-              onClick={() => setIsCreateDemoModalOpen(true)}
-              className="flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-750 px-3 py-1.5 text-xs font-semibold text-slate-300 border border-slate-700 shadow-sm transition-colors"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>Sandbox Demo</span>
-            </button>
-          )}
-
           <button
             onClick={() => {
               void refreshCloudData();
@@ -307,12 +297,12 @@ export const ParentAccountsView: React.FC = () => {
               <span className={`px-2 py-0.5 rounded text-[10px] font-mono border ${
                 dataSource === 'supabase'
                   ? 'bg-emerald-950/80 text-emerald-300 border-emerald-800'
-                  : 'bg-amber-950/80 text-amber-300 border-amber-800'
+                  : 'bg-slate-800 text-slate-300 border-slate-700'
               }`}>
-                {dataSource === 'supabase' ? 'PostgreSQL Supabase (Cloud Database)' : 'Simulated Testnet Environment'}
+                PostgreSQL Supabase (Cloud Database)
               </span>
               <span className="text-[10px] text-slate-400 font-mono">
-                {isCloudMode ? 'Cloud Mode Active' : 'Demo Mode Active'}
+                {isCloudMode ? 'Cloud Mode Active' : 'Cloud Auth Required'}
               </span>
             </div>
             <p className="text-slate-400 text-[11px] leading-relaxed">
@@ -506,25 +496,16 @@ export const ParentAccountsView: React.FC = () => {
                         </div>
                         <h4 className="text-sm font-bold text-white">No Parent MT5 Accounts Found</h4>
                         <p className="text-xs text-slate-400 leading-relaxed">
-                          No mentor master trading accounts are currently provisioned in the system. You can provision demo accounts for sandbox routing tests or create a custom account record.
+                          No mentor master trading accounts are currently provisioned in the system. Register a Parent Demo MT5 account to broadcast signals.
                         </p>
                         <div className="flex items-center justify-center gap-2 pt-2">
                           <button
                             type="button"
-                            onClick={handleSeedDemoAccounts}
-                            disabled={isSeeding}
-                            className="rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 px-3.5 py-1.5 text-xs font-bold transition-colors flex items-center gap-1.5 shadow-sm"
+                            onClick={() => setIsRegisterModalOpen(true)}
+                            className="rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white px-3.5 py-1.5 text-xs font-semibold transition-colors flex items-center gap-1.5 shadow-sm"
                           >
-                            <Sparkles className="h-3.5 w-3.5" />
-                            <span>⚡ Seed Sandbox Demo Accounts</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setIsCreateDemoModalOpen(true)}
-                            className="rounded-lg bg-slate-800 hover:bg-slate-700 text-white px-3.5 py-1.5 text-xs font-medium border border-slate-700 transition-colors flex items-center gap-1"
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                            <span>Create Demo Parent</span>
+                            <Key className="h-3.5 w-3.5" />
+                            <span>Register Parent MT5 Account</span>
                           </button>
                         </div>
                       </div>

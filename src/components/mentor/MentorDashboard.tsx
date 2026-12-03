@@ -232,17 +232,9 @@ export const MentorDashboard: React.FC<MentorDashboardProps> = ({
       {/* Mode Status Notice */}
       <div className="rounded-lg border border-slate-800 bg-slate-900/60 px-4 py-2 text-xs flex items-center justify-between text-slate-400">
         <div className="flex items-center gap-2">
-          <Shield className={`h-4 w-4 shrink-0 ${isCloudMode ? 'text-emerald-400' : 'text-sky-400'}`} />
+          <Shield className="h-4 w-4 shrink-0 text-emerald-400" />
           <span>
-            {isCloudMode ? (
-              <>
-                <strong>Cloud Demo Bridge:</strong> Parent MT5 demo deals broadcast via authenticated WebRequest and persist in Supabase.
-              </>
-            ) : (
-              <>
-                <strong>Demo Sandbox:</strong> Parent trades are executed against demo liquidity pools and mirrored with simulated latency.
-              </>
-            )}
+            <strong>Cloud Bridge Active:</strong> Parent MT5 demo accounts broadcast via authenticated WebRequest and persist in Supabase.
           </span>
         </div>
         <span className="font-mono text-[11px] text-slate-500 hidden sm:inline">
@@ -714,7 +706,7 @@ export const MentorDashboard: React.FC<MentorDashboardProps> = ({
               <StatusBadge status={sub?.status || 'pending'} size="sm" />
             </div>
             <h4 className="font-bold text-white text-sm">
-              {sub?.planName || activePlan?.name || (isCloudMode ? 'Trial (2) / No Paid Plan' : 'Demo Sandbox Tier')}
+              {sub?.planName || activePlan?.name || 'Trial (2) / No Paid Plan'}
             </h4>
             <div className="text-xs text-slate-400 space-y-1 font-mono">
               <div className="flex justify-between">

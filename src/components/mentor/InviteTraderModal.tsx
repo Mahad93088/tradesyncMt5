@@ -94,7 +94,7 @@ export const InviteTraderModal: React.FC<InviteTraderModalProps> = ({ isOpen, on
 
     if (!isCloudMode) {
       setFeedback({
-        text: `Demo Sandbox invite code ${inviteCode} is ready. Switch to Cloud Mode to email/provision live Supabase trader logins.`,
+        text: `Invite code ${inviteCode} is ready. Cloud authentication is required to send email invitations or provision student logins.`,
         isError: false,
       });
       return;

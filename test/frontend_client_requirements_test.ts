@@ -156,13 +156,14 @@ function runTests() {
   }
   assert.strictEqual(mentorDash.includes('countDistinctTraders'), true);
   assert.strictEqual(mentorDash.includes('resolvePlanFollowerLimit'), true);
-  assert.strictEqual(appTsx.includes("role !== 'mentor' && <SimulationToolbar />"), true);
+  assert.strictEqual(appTsx.includes('<SimulationToolbar'), false, 'Customer UI must not mount SimulationToolbar');
+  assert.strictEqual(appTsx.includes('!isAuthenticated'), true, 'Unauthenticated users must land on LoginPage');
   assert.strictEqual(childList.includes('balance_paused'), true);
   assert.strictEqual(childList.includes('pendingSuspend'), true);
   assert.strictEqual(childList.includes('handleReactivate'), true);
   assert.strictEqual(mentorSubCard.includes('Authoritative Follower Limit'), true);
   assert.strictEqual(mentorSubCard.includes('resolvePlanFollowerLimit'), true);
-  console.log('[PASS] 6. Mentor console removes Emergency Close & manual execution, exposes Suspend/Reactivate & balance_paused, and locks plan cap display.');
+  console.log('[PASS] 6. Mentor console removes Emergency Close & manual execution, App.tsx removes SimulationToolbar, exposes Suspend/Reactivate & balance_paused.');
 
   // 7. Admin views: distinct trader counts, authoritative limits, balance_paused status, Suspend/Reactivate controls
   const adminDash = readSrc('src/components/admin/AdminDashboard.tsx');
@@ -209,6 +210,51 @@ function runTests() {
   assert.strictEqual(plansView.includes('>Trader Pro<'), false);
   assert.strictEqual(plansView.includes('>Mentor Pro<'), false);
   console.log('[PASS] 8. Stale mock log updated, Edit Mentor follower limit is read-only, and SubscriptionPlansView tier labels are clarified.');
+
+  // 9. Customer-facing SaaS cleanup: no Demo Simulator / Demo Sandbox entrypoints or wording
+  const customerUiFiles = [
+    'src/App.tsx',
+    'src/components/common/LoginPage.tsx',
+    'src/components/common/AuthModal.tsx',
+    'src/components/common/Navbar.tsx',
+    'src/components/common/Sidebar.tsx',
+    'src/components/common/AccountSettingsView.tsx',
+    'src/components/trader/TraderDashboard.tsx',
+    'src/components/trader/TraderSubscriptionView.tsx',
+    'src/components/mentor/MentorDashboard.tsx',
+    'src/components/mentor/MentorSubscriptionCard.tsx',
+    'src/components/mentor/MentorActivityView.tsx',
+    'src/components/mentor/InviteTraderModal.tsx',
+    'src/components/admin/AdminDashboard.tsx',
+    'src/components/admin/MT5AccountsManagementView.tsx',
+    'src/components/admin/SystemHealthView.tsx',
+    'src/components/admin/PaymentsRevenueView.tsx',
+  ];
+  const bannedCustomerDemoStrings = [
+    'Enter Demo Sandbox',
+    'Use Demo Mode',
+    'Demo Simulator Mode',
+    'Local Demo Mode',
+    'Switch Persona (Demo)',
+    'Exit Sandbox to Login',
+    'Reset Demo State',
+    'DEMO SANDBOX',
+    'Local Demo Simulator',
+    'Demo Copy Simulator',
+    'Seed Sandbox Demo Accounts',
+    'ts_demo_sandbox_token_',
+  ];
+  for (const rel of customerUiFiles) {
+    const src = readSrc(rel);
+    for (const banned of bannedCustomerDemoStrings) {
+      assert.strictEqual(
+        src.includes(banned),
+        false,
+        `Customer-facing file ${rel} must not contain demo/simulator label "${banned}"`
+      );
+    }
+  }
+  console.log('[PASS] 9. Customer-facing UI removes Demo Simulator controls, sandbox entrypoints, and simulator labels.');
 
   console.log('\nALL FRONTEND CLIENT REQUIREMENTS TESTS PASSED.');
 }

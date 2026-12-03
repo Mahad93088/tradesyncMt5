@@ -65,7 +65,7 @@ export const PlatformSettingsView: React.FC = () => {
     <form onSubmit={handleSave} className="space-y-6">
       <AdminPageHeader
         title="Platform Settings"
-        meta={isCloudMode ? 'PostgreSQL platform_settings · Demo Lock Enforced' : 'Demo Sandbox Configuration'}
+        meta={isCloudMode ? 'PostgreSQL platform_settings · Demo Lock Enforced' : 'Platform Configuration'}
         subtitle="Configure platform-wide execution slippage limits, max lot caps, stale heartbeat detection thresholds, and maintenance posture."
         actions={
           <button

@@ -892,52 +892,17 @@ export const AssignParentModal: React.FC<AssignParentModalProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-amber-800/40">
-                  {!isCloudMode ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={handleSeedDemoAccounts}
-                        disabled={isSeedingAccounts}
-                        className="rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 px-3 py-1.5 text-xs font-bold transition-colors flex items-center gap-1.5 shadow-sm disabled:opacity-50"
-                      >
-                        {isSeedingAccounts ? (
-                          <>
-                            <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                            <span>Provisioning Sandbox...</span>
-                          </>
-                        ) : (
-                          <>
-                            <Sparkles className="h-3.5 w-3.5" />
-                            <span>⚡ Seed Sandbox Demo Accounts</span>
-                          </>
-                        )}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCreateDemoDefaultRole(!hasParents ? 'parent' : 'child');
-                          setIsCreateDemoModalOpen(true);
-                        }}
-                        className="rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-600/40 px-3 py-1.5 text-xs font-medium transition-colors flex items-center gap-1"
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                        <span>Create Custom Demo Account</span>
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRegisterModalRole(!hasParents ? 'parent' : 'child');
-                        setIsRegisterModalOpen(true);
-                      }}
-                      className="rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white px-3 py-1.5 text-xs font-semibold transition-colors flex items-center gap-1.5 shadow-sm"
-                    >
-                      <Key className="h-3.5 w-3.5" />
-                      <span>Register MT5 Demo Account</span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRegisterModalRole(!hasParents ? 'parent' : 'child');
+                      setIsRegisterModalOpen(true);
+                    }}
+                    className="rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white px-3 py-1.5 text-xs font-semibold transition-colors flex items-center gap-1.5 shadow-sm"
+                  >
+                    <Key className="h-3.5 w-3.5" />
+                    <span>Register MT5 Demo Account</span>
+                  </button>
                 </div>
               </div>
             )}
@@ -1170,7 +1135,7 @@ export const AssignParentModal: React.FC<AssignParentModalProps> = ({
                 className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500 disabled:opacity-60 disabled:cursor-not-allowed"
               >
                 {!hasParents && !isChosenParentBlockedLegacy ? (
-                  <option value="">No active demo parent accounts available (Create or Seed demo accounts)</option>
+                  <option value="">No active demo parent accounts available (Register an MT5 account)</option>
                 ) : (
                   <>
                     {isChosenParentBlockedLegacy && chosenParent && (
@@ -1342,7 +1307,7 @@ export const AssignParentModal: React.FC<AssignParentModalProps> = ({
                 className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500 disabled:opacity-60 disabled:cursor-not-allowed"
               >
                 {!hasChildren && !isChosenChildBlockedLegacy ? (
-                  <option value="">No follower demo child accounts available (Create or Seed demo accounts)</option>
+                  <option value="">No follower demo child accounts available (Register an MT5 account)</option>
                 ) : (
                   <>
                     {isChosenChildBlockedLegacy && chosenChild && (

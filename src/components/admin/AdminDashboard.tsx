@@ -246,7 +246,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     <div className="space-y-6">
       <AdminPageHeader
         title="Platform Overview"
-        meta={isCloudMode ? 'Cloud Demo Bridge · Mentor-Centric Administration' : 'Demo Sandbox Mode'}
+        meta="Cloud Bridge · Mentor-Centric Administration"
         subtitle="Super Admin command center for mentor approvals, trader allocations, subscription plans, and MT5 demo bridge health."
         actions={
           <>
@@ -294,25 +294,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* Environment & Demo Safety Notice */}
       <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 text-slate-700">
-          <ShieldCheck className={`h-4 w-4 shrink-0 ${isCloudMode ? 'text-emerald-600' : 'text-sky-600'}`} />
+          <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600" />
           <span>
-            {isCloudMode ? (
-              <>
-                <strong>Cloud Demo Bridge Active:</strong> Displaying live Supabase mentor cohorts, assigned traders, subscriptions, and MT5 terminal telemetry. Live real-money accounts remain blocked.
-              </>
-            ) : (
-              <>
-                <strong>Demo Sandbox Mode:</strong> Displaying interactive simulated mentors, traders, subscriptions, and MT5 terminals. Switch to Cloud Auth for live Supabase telemetry.
-              </>
-            )}
+            <strong>Cloud Bridge Active:</strong> Displaying Supabase mentor cohorts, assigned traders, subscriptions, and MT5 terminal telemetry. Live real-money accounts remain blocked.
           </span>
         </div>
         <span className="font-mono text-[11px] text-slate-500 whitespace-nowrap shrink-0 tabular-nums">
-          {isCloudMode
-            ? cloudBridgeTelemetry.bridgePersistenceReady
-              ? `Bridge Verified · ${effectiveLatencyMs}ms avg`
-              : 'Bridge Verification Pending'
-            : `Simulated Engine · ${effectiveLatencyMs}ms`}
+          {isCloudMode && cloudBridgeTelemetry.bridgePersistenceReady
+            ? `Bridge Verified · ${effectiveLatencyMs}ms avg`
+            : 'Bridge Status Pending'}
         </span>
       </div>
 

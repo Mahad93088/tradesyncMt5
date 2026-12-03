@@ -131,24 +131,6 @@ export const MT5AccountsManagementView: React.FC<MT5AccountsManagementViewProps>
     void loadAccounts();
   }, [loadAccounts]);
 
-  const handleSeedDemo = async () => {
-    setIsSeeding(true);
-    try {
-      const res = await mt5AdminService.seedStandardDemoAccounts({
-        isCloudMode,
-        currentUserId: currentUser.id,
-      });
-      if (res.success) {
-        setFeedback({ type: 'success', message: 'Standard demo parent and child MT5 accounts provisioned.' });
-        await loadAccounts();
-      } else {
-        setFeedback({ type: 'error', message: res.error || 'Failed to seed demo accounts.' });
-      }
-    } finally {
-      setIsSeeding(false);
-    }
-  };
-
   const handleToggleConnection = async () => {
     if (!confirmToggle.id) return;
     const isConnected = confirmToggle.currentStatus === 'connected';
@@ -236,17 +218,6 @@ export const MT5AccountsManagementView: React.FC<MT5AccountsManagementViewProps>
               <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin text-sky-600' : 'text-slate-500'}`} />
               <span>Refresh</span>
             </button>
-            {!isCloudMode && (
-              <button
-                type="button"
-                onClick={() => void handleSeedDemo()}
-                disabled={isSeeding}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 disabled:opacity-50 whitespace-nowrap shrink-0 transition-colors"
-              >
-                <Sparkles className="h-3.5 w-3.5 text-amber-600" />
-                <span>Seed Demo</span>
-              </button>
-            )}
             <button
               type="button"
               onClick={() => {
@@ -271,7 +242,7 @@ export const MT5AccountsManagementView: React.FC<MT5AccountsManagementViewProps>
           </span>
         </div>
         <span className="font-mono text-[11px] text-slate-500 shrink-0">
-          {isCloudMode ? 'Source: Supabase PostgreSQL' : 'Source: Demo Sandbox'}
+          Source: Supabase PostgreSQL
         </span>
       </div>
 

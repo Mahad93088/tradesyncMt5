@@ -8,7 +8,6 @@ import {
   AlertTriangle,
   Shield,
   RefreshCw,
-  ArrowRight,
   ArrowLeft,
   Layers,
   Eye,
@@ -149,7 +148,6 @@ export const LoginPage: React.FC = () => {
     resetPassword,
     updatePassword,
     clearRecoveryMode,
-    switchToDemoMode,
   } = useAuth();
 
   const [activeTab, setActiveTab] = useState<'signin' | 'signup' | 'reset'>('signin');
@@ -426,15 +424,10 @@ export const LoginPage: React.FC = () => {
           </div>
 
           <div className="pt-4 border-t border-[#24344F] flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
-            <span>Exploring offline without cloud credentials?</span>
-            <button
-              type="button"
-              onClick={() => switchToDemoMode('admin')}
-              className="inline-flex items-center gap-2 rounded-xl border border-[#2A3D5C] bg-[#101827] hover:bg-[#1E2E4A] hover:border-[#3B547E] px-3.5 py-2 text-xs font-semibold text-slate-200 transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3478F6]/70"
-            >
-              <span>Enter Demo Sandbox</span>
-              <ArrowRight className="h-3.5 w-3.5 text-[#60A5FA]" />
-            </button>
+            <span>Authenticated Supabase Cloud Access</span>
+            <span className="font-mono text-[11px] text-slate-300">
+              TLS · Row-Level Security
+            </span>
           </div>
         </section>
 
@@ -647,8 +640,9 @@ export const LoginPage: React.FC = () => {
                   >
                     <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400 mt-0.5" />
                     <span className="leading-relaxed">
-                      Cloud authentication is not configured in this environment. Use{' '}
-                      <strong className="font-semibold text-white">Enter Demo Sandbox</strong> to explore locally.
+                      Cloud authentication is not configured in this environment. Set{' '}
+                      <code className="font-mono text-slate-100">VITE_SUPABASE_URL</code> and{' '}
+                      <code className="font-mono text-slate-100">VITE_SUPABASE_ANON_KEY</code> to enable sign-in.
                     </span>
                   </div>
                 )}

@@ -340,7 +340,7 @@ export const ProvisionMentorModal: React.FC<ProvisionMentorModalProps> = ({
                 )}
                 {!isCloudMode && (
                   <span className="inline-flex items-center gap-1 rounded bg-slate-800 border border-slate-700 px-1.5 py-0.5 text-[10px] text-slate-300 font-mono">
-                    Sandbox Mode
+                    Auth Required
                   </span>
                 )}
               </h2>

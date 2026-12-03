@@ -381,19 +381,11 @@ export const TraderDashboard: React.FC<TraderDashboardProps> = ({
         <div className="flex items-center gap-2">
           <Shield className="h-4 w-4 text-emerald-400 shrink-0" />
           <span>
-            {isCloudMode ? (
-              <>
-                <strong>Cloud Demo Bridge Mode:</strong> Authenticated child receiver polling live Supabase copy instructions (ACCOUNT_TRADE_MODE_DEMO enforced).
-              </>
-            ) : (
-              <>
-                <strong>Demo Sandbox Mode:</strong> Copying signals are simulated against broker demo servers. Zero real capital at risk.
-              </>
-            )}
+            <strong>Cloud Bridge Active:</strong> Authenticated child receiver polling copy instructions (ACCOUNT_TRADE_MODE_DEMO enforced).
           </span>
         </div>
         <span className="font-mono text-[11px] text-slate-500 hidden sm:inline">
-          {isCloudMode ? 'Supabase Cloud Bridge' : 'Local Demo Simulator'}
+          Supabase Cloud Bridge
         </span>
       </div>
 

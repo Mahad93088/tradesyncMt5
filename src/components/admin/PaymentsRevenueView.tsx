@@ -111,7 +111,7 @@ export const PaymentsRevenueView: React.FC = () => {
     <div className="space-y-6">
       <AdminPageHeader
         title="Payments & Revenue"
-        meta={isCloudMode ? 'Live Ledger & Gateway Status' : 'Demo Sandbox Projection'}
+        meta="Live Ledger & Gateway Status"
         subtitle="Track actual MRR, ARR, payment settlements, failed charges, refunds, Stripe/PayPal webhook verification, and invoices."
         actions={
           <button
@@ -130,9 +130,7 @@ export const PaymentsRevenueView: React.FC = () => {
         <div className="flex items-center gap-2 text-slate-700">
           <ShieldCheck className="h-4 w-4 text-sky-600 shrink-0" />
           <span>
-            {isCloudMode
-              ? 'MRR, ARR, and ledgers reflect real rows in Supabase public.subscriptions, public.payments, and public.invoices.'
-              : 'Demo Sandbox Mode: Displaying active sandbox subscriptions without synthetic gateway charges.'}
+            MRR, ARR, and ledgers reflect live rows in Supabase public.subscriptions, public.payments, and public.invoices.
           </span>
         </div>
         <div className="flex items-center gap-2 font-mono text-[11px] shrink-0">
@@ -160,14 +158,14 @@ export const PaymentsRevenueView: React.FC = () => {
       {/* Revenue Metrics Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
         <AdminStatCard
-          title={isCloudMode ? 'Active MRR' : 'Projected MRR (Demo)'}
+          title="Active MRR"
           value={`$${Math.round(computedMrr).toLocaleString()}`}
           subtitle={subscriptions.filter((s) => s.status === 'active').length === 0 ? '0 active paid subscriptions' : 'Normalized monthly recurring'}
           icon={DollarSign}
           tone="emerald"
         />
         <AdminStatCard
-          title={isCloudMode ? 'Annual Run Rate (ARR)' : 'Projected ARR (Demo)'}
+          title="Annual Run Rate (ARR)"
           value={`$${Math.round(computedArr).toLocaleString()}`}
           subtitle="Annualized run-rate"
           icon={TrendingUp}

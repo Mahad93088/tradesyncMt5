@@ -279,18 +279,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="mt-4 rounded-lg border border-slate-800/90 bg-slate-900/60 p-3 text-xs space-y-1 shrink-0">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-medium text-slate-400">Environment</span>
-              <span
-                className={`text-[10px] font-mono font-semibold ${
-                  isCloudMode ? 'text-emerald-400' : 'text-amber-400'
-                }`}
-              >
-                {isCloudMode ? 'CLOUD DEMO BRIDGE' : 'DEMO SANDBOX'}
+              <span className="text-[10px] font-mono font-semibold text-emerald-400">
+                {isCloudMode ? 'CLOUD BRIDGE' : 'MT5 DEMO SAFE'}
               </span>
             </div>
             <p className="text-[10px] text-slate-400 leading-tight">
-              {isCloudMode
-                ? 'Demo-only EA bridge active via Supabase. Live real-money accounts blocked.'
-                : 'Simulated accounts and trade mirroring events. No real funds deployed.'}
+              Demo-only EA bridge active via Supabase. Live real-money accounts blocked.
             </p>
           </div>
         </aside>
@@ -506,18 +500,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-3 text-xs space-y-1">
         <div className="flex items-center justify-between">
           <span className="text-[11px] font-medium text-slate-400">Environment</span>
-          <span
-            className={`text-[10px] font-mono font-semibold ${
-              isCloudMode ? 'text-emerald-400' : 'text-amber-400'
-            }`}
-          >
-            {isCloudMode ? 'CLOUD DEMO BRIDGE' : 'DEMO SANDBOX'}
+          <span className="text-[10px] font-mono font-semibold text-emerald-400">
+            {isCloudMode ? 'CLOUD BRIDGE' : 'MT5 DEMO SAFE'}
           </span>
         </div>
         <p className="text-[10px] text-slate-500 leading-tight">
-          {isCloudMode
-            ? 'Demo-only EA bridge active via Supabase. Live real-money accounts blocked.'
-            : 'Simulated accounts and trade mirroring events. No real funds deployed.'}
+          Demo-only EA bridge active via Supabase. Live real-money accounts blocked.
         </p>
       </div>
     </aside>

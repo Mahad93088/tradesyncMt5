@@ -72,7 +72,7 @@ export const getSupabaseConfigError = (): string | null => {
   const missing: string[] = [];
   if (!supabaseUrl) missing.push('VITE_SUPABASE_URL');
   if (!supabaseAnonKey || supabaseAnonKey.length < 20) missing.push('VITE_SUPABASE_ANON_KEY');
-  return `Supabase client is not configured (${missing.join(', ') || 'invalid environment variables'}). Configure environment variables for Cloud Mode or enter Local Demo Sandbox.`;
+  return `Supabase client is not configured (${missing.join(', ') || 'invalid environment variables'}). Configure VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to connect.`;
 };
 
 // Types for Supabase Database

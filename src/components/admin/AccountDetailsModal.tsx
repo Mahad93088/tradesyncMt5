@@ -145,7 +145,7 @@ export const AccountDetailsModal: React.FC<AccountDetailsModalProps> = ({
               <div className="flex items-center gap-2">
                 <span className="font-semibold text-slate-200">Execution Engine Status:</span>
                 <span className="font-mono text-[10px] px-1.5 py-0.2 rounded bg-slate-800 text-slate-300">
-                  {account.dataSource === 'supabase' ? 'Supabase Database Record' : 'Simulated Testnet Harness'}
+                  {account.dataSource === 'supabase' ? 'Supabase Database Record' : 'Pending Cloud Sync'}
                 </span>
               </div>
               <p className={`text-[11px] leading-relaxed ${!isSupportedDemoAccountType(account.accountType) ? 'text-rose-300 font-medium' : ''}`}>

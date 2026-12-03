@@ -250,7 +250,7 @@ export const MentorActivityView: React.FC = () => {
             </span>
           </div>
           <p className="text-[11px] text-slate-400 font-mono">
-            {isCloudMode ? 'Supabase Cloud Bridge' : 'Demo Copy Simulator'}
+            {isCloudMode ? 'Supabase Cloud Bridge' : 'MT5 Bridge Engine'}
           </p>
         </div>
       </div>

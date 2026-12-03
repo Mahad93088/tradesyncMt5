@@ -153,7 +153,7 @@ export const TraderSubscriptionView: React.FC = () => {
                 Platform License &amp; Safeguard
               </span>
               <h3 className="text-base font-bold text-slate-100 mt-0.5">
-                {userSub ? userSub.planName : isCloudMode ? 'Free Demo Follower Access' : 'Demo Follower Sandbox'}
+                {userSub ? userSub.planName : 'Free Demo Follower Access'}
               </h3>
             </div>
             <StatusBadge status={userSub?.status || currentUser.status} size="sm" />

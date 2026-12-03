@@ -4,7 +4,6 @@ import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { AppProvider, useApp } from './context/AppContext';
 import { Navbar } from './components/common/Navbar';
 import { Sidebar } from './components/common/Sidebar';
-import { SimulationToolbar } from './components/common/SimulationToolbar';
 import { ArchitectureModal } from './components/common/ArchitectureModal';
 import { AuthModal } from './components/common/AuthModal';
 import { LoginPage } from './components/common/LoginPage';
@@ -98,7 +97,6 @@ const AppContent: React.FC = () => {
     isAuthenticated,
     isConfigured,
     isRecoveryMode,
-    demoSandboxActive,
     signOut,
   } = useAuth();
 
@@ -131,8 +129,8 @@ const AppContent: React.FC = () => {
     );
   }
 
-  // Dedicated Auth Gate: unauthenticated Cloud users & Password Recovery land on LoginPage
-  if (isRecoveryMode || (isConfigured && !isAuthenticated && !demoSandboxActive)) {
+  // Dedicated Auth Gate: unauthenticated users & Password Recovery land on LoginPage
+  if (isRecoveryMode || !isAuthenticated) {
     return <LoginPage />;
   }
 
@@ -187,9 +185,6 @@ const AppContent: React.FC = () => {
         currentTab={currentTab}
         onTabChange={(tab) => setCurrentTab(tab)}
       />
-
-      {/* Interactive Simulation Harness Toolbar (Strictly Local Demo Mode, Disabled for Mentors) */}
-      {!isCloudMode && role !== 'mentor' && <SimulationToolbar />}
 
       {/* Main Workspace Layout */}
       <div className="flex flex-1 overflow-hidden">

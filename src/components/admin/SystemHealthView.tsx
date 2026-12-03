@@ -161,7 +161,7 @@ export const SystemHealthView: React.FC = () => {
     <div className="space-y-6">
       <AdminPageHeader
         title="Platform Monitoring"
-        meta={isCloudMode ? 'Live API + Supabase Diagnostics' : 'Demo Sandbox Diagnostics'}
+        meta="Live API + Supabase Diagnostics"
         subtitle="Inspect /api/health responsiveness, Supabase bridge persistence, MT5 terminal heartbeats, stale terminals, and EA bridge provisioning."
         actions={
           <button
@@ -205,18 +205,12 @@ export const SystemHealthView: React.FC = () => {
             <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
           )}
           <span>
-            {isCloudMode ? (
-              <>
-                <strong>Supabase Bridge Service:</strong>{' '}
-                {cloudBridgeTelemetry.bridgePersistenceReady
-                  ? 'All 5 bridge tables and claim_pending_instructions RPC verified.'
-                  : cloudBridgeTelemetry.databaseError || 'Bridge persistence check degraded.'}
-              </>
-            ) : (
-              <>
-                <strong>Demo Sandbox Monitoring:</strong> Monitoring simulated MT5 heartbeats and local queue latency. Connect Cloud Auth to verify live Supabase bridge tables.
-              </>
-            )}
+            <strong>Supabase Bridge Service:</strong>{' '}
+            {isCloudMode
+              ? cloudBridgeTelemetry.bridgePersistenceReady
+                ? 'All 5 bridge tables and claim_pending_instructions RPC verified.'
+                : cloudBridgeTelemetry.databaseError || 'Bridge persistence check degraded.'
+              : 'Connect Supabase Cloud authentication to inspect live bridge tables.'}
           </span>
         </div>
         <span className="font-mono text-[11px] shrink-0 tabular-nums">
@@ -235,12 +229,12 @@ export const SystemHealthView: React.FC = () => {
               ? cloudBridgeTelemetry.bridgePersistenceReady
                 ? 'OPERATIONAL'
                 : 'DEGRADED'
-              : 'SANDBOX'
+              : 'PENDING'
           }
           subtitle={
             isCloudMode
               ? `DB Latency: ${cloudBridgeTelemetry.databaseLatencyMs ?? 'N/A'}ms`
-              : `Simulated latency: ${systemHealth.averageCopyLatencyMs}ms`
+              : 'Awaiting live DB check'
           }
           icon={Database}
           tone={isCloudMode && !cloudBridgeTelemetry.bridgePersistenceReady ? 'rose' : 'emerald'}
