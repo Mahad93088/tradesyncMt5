@@ -90,21 +90,27 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
 
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting) return;
+    if (submitting || resending) return;
     setErrorMsg(null);
     setErrorCode(null);
     setSuccessMsg(null);
     setSubmitting(true);
 
-    const res = await signIn(email, password);
+    const trimmedEmail = email.trim();
+    const res = await signIn(trimmedEmail, password);
     setSubmitting(false);
 
     if (res.success) {
+      setPendingVerificationEmail(null);
       setSuccessMsg('Successfully signed in to Supabase Cloud!');
       setTimeout(() => {
         onClose();
       }, 1200);
     } else {
+      setErrorCode(res.code || null);
+      if (res.emailNotConfirmed || res.code === 'EMAIL_NOT_CONFIRMED') {
+        setPendingVerificationEmail(trimmedEmail);
+      }
       setErrorMsg(res.error || 'Failed to sign in. Verify credentials or connection.');
     }
   };
@@ -127,6 +133,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
     }
 
     const trimmedEmail = email.trim();
+    if (
+      pendingVerificationEmail &&
+      trimmedEmail.toLowerCase() === pendingVerificationEmail.toLowerCase()
+    ) {
+      setErrorCode('EXISTING_UNVERIFIED_ACCOUNT');
+      setErrorMsg(
+        `An unconfirmed account already exists for ${trimmedEmail}. Please resend the verification email or sign in once confirmed instead of creating a duplicate account.`
+      );
+      return;
+    }
+
     const activeCooldown = getEmailCooldownStatus('signup', trimmedEmail);
     if (activeCooldown.blocked) {
       setNowMs(Date.now());
@@ -613,6 +630,7 @@ GRANT SELECT ON public.profiles TO anon;`;
                 onClick={() => {
                   setActiveTab('signin');
                   setErrorMsg(null);
+                  setErrorCode(null);
                   setSuccessMsg(null);
                 }}
                 className={`border-b-2 px-4 py-3 text-xs font-semibold transition-colors ${
@@ -627,6 +645,7 @@ GRANT SELECT ON public.profiles TO anon;`;
                 onClick={() => {
                   setActiveTab('signup');
                   setErrorMsg(null);
+                  setErrorCode(null);
                   setSuccessMsg(null);
                 }}
                 className={`border-b-2 px-4 py-3 text-xs font-semibold transition-colors ${
@@ -641,6 +660,7 @@ GRANT SELECT ON public.profiles TO anon;`;
                 onClick={() => {
                   setActiveTab('reset');
                   setErrorMsg(null);
+                  setErrorCode(null);
                   setSuccessMsg(null);
                 }}
                 className={`border-b-2 px-4 py-3 text-xs font-semibold transition-colors ${
@@ -691,47 +711,79 @@ GRANT SELECT ON public.profiles TO anon;`;
         {/* Modal Body */}
         <div className="p-6 space-y-4">
           {/* Notification Messages */}
-          {errorMsg && (
-            <div
-              role="alert"
-              className={`flex flex-col gap-2 rounded-xl border p-3 text-xs ${
-                errorCode === 'EMAIL_RATE_LIMIT_EXCEEDED'
-                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-100'
-                  : 'border-rose-500/35 bg-rose-500/10 text-rose-200'
-              }`}
-            >
-              <div className="flex items-start gap-2.5">
-                <AlertTriangle
-                  className={`h-4 w-4 shrink-0 mt-0.5 ${
-                    errorCode === 'EMAIL_RATE_LIMIT_EXCEEDED' ? 'text-amber-400' : 'text-rose-400'
-                  }`}
-                />
-                <div>{errorMsg}</div>
-              </div>
-              {(errorCode === 'EMAIL_RATE_LIMIT_EXCEEDED' || errorCode === 'ALREADY_REGISTERED') && (
-                <div className="flex flex-wrap items-center justify-between gap-2 pl-6">
-                  {emailCooldown.blocked && (
-                    <span className="font-mono text-[11px] text-amber-300">
-                      Retry available in {formatRetryWait(emailCooldown.remainingSeconds)}
-                    </span>
-                  )}
-                  {activeTab !== 'signin' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveTab('signin');
-                        setErrorMsg(null);
-                        setErrorCode(null);
-                      }}
-                      className="font-semibold text-[#93C5FD] hover:text-white underline underline-offset-2"
-                    >
-                      Switch to Sign In
-                    </button>
-                  )}
+          {(() => {
+            const isRateLimit = errorCode === 'EMAIL_RATE_LIMIT_EXCEEDED';
+            const isEmailPending =
+              errorCode === 'EMAIL_NOT_CONFIRMED' || errorCode === 'EXISTING_UNVERIFIED_ACCOUNT';
+            const isWarningTone = isRateLimit || isEmailPending;
+            const canResendFromAlert =
+              Boolean((pendingVerificationEmail || email).trim()) &&
+              (isEmailPending || (isRateLimit && Boolean(pendingVerificationEmail)));
+
+            if (!errorMsg) return null;
+            return (
+              <div
+                role="alert"
+                className={`flex flex-col gap-2 rounded-xl border p-3 text-xs ${
+                  isWarningTone
+                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-100'
+                    : 'border-rose-500/35 bg-rose-500/10 text-rose-200'
+                }`}
+              >
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle
+                    className={`h-4 w-4 shrink-0 mt-0.5 ${
+                      isWarningTone ? 'text-amber-400' : 'text-rose-400'
+                    }`}
+                  />
+                  <div className="space-y-1">
+                    {isEmailPending && (
+                      <p className="font-semibold text-amber-300 uppercase tracking-wide text-[10px]">
+                        Verification Status: Email Confirmation Pending
+                      </p>
+                    )}
+                    <div>{errorMsg}</div>
+                  </div>
                 </div>
-              )}
-            </div>
-          )}
+                {(isWarningTone || errorCode === 'ALREADY_REGISTERED') && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pl-6">
+                    {canResendFromAlert && (
+                      <button
+                        type="button"
+                        onClick={handleResendVerification}
+                        disabled={resending || submitting || resendCooldown.blocked}
+                        className="font-semibold text-amber-200 hover:text-white disabled:opacity-50 disabled:cursor-not-allowed underline underline-offset-2"
+                      >
+                        {resending
+                          ? 'Sending verification email...'
+                          : resendCooldown.blocked
+                          ? `Resend available in ${formatRetryWait(resendCooldown.remainingSeconds)}`
+                          : 'Resend verification email'}
+                      </button>
+                    )}
+                    {!canResendFromAlert && emailCooldown.blocked && (
+                      <span className="font-mono text-[11px] text-amber-300">
+                        Retry available in {formatRetryWait(emailCooldown.remainingSeconds)}
+                      </span>
+                    )}
+                    {activeTab !== 'signin' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab('signin');
+                          setErrorMsg(null);
+                          setErrorCode(null);
+                        }}
+                        className="font-semibold text-[#93C5FD] hover:text-white underline underline-offset-2"
+                      >
+                        Switch to Sign In
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {successMsg && (
             <div role="status" className="flex flex-col gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3 text-xs text-emerald-200">
@@ -863,6 +915,48 @@ GRANT SELECT ON public.profiles TO anon;`;
                   </div>
                 </div>
               </div>
+
+              {pendingVerificationEmail &&
+                email.trim().toLowerCase() === pendingVerificationEmail.toLowerCase() &&
+                !errorMsg &&
+                !successMsg && (
+                  <div
+                    role="status"
+                    className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-100 space-y-1.5"
+                  >
+                    <p className="font-semibold text-amber-300 uppercase tracking-wide text-[10px]">
+                      Verification Status: Email Confirmation Pending
+                    </p>
+                    <p className="leading-relaxed">
+                      An account for <strong className="text-white">{pendingVerificationEmail}</strong> already exists and is awaiting email confirmation. Use resend verification instead of creating a duplicate account.
+                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={handleResendVerification}
+                        disabled={resending || submitting || resendCooldown.blocked}
+                        className="font-semibold text-amber-200 hover:text-white disabled:opacity-50 disabled:cursor-not-allowed underline underline-offset-2"
+                      >
+                        {resending
+                          ? 'Sending verification email...'
+                          : resendCooldown.blocked
+                          ? `Resend available in ${formatRetryWait(resendCooldown.remainingSeconds)}`
+                          : 'Resend verification email'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab('signin');
+                          setErrorMsg(null);
+                          setErrorCode(null);
+                        }}
+                        className="font-semibold text-[#93C5FD] hover:text-white underline underline-offset-2"
+                      >
+                        Switch to Sign In
+                      </button>
+                    </div>
+                  </div>
+                )}
 
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-slate-200">Full Name</label>

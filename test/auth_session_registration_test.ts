@@ -14,12 +14,14 @@ import {
 } from '../src/lib/sessionManager.js';
 import {
   classifyAuthEmailError,
+  classifySignInError,
   clearAuthEmailCooldown,
   DEFAULT_EMAIL_COOLDOWN_SECONDS,
   DEFAULT_RATE_LIMIT_RETRY_SECONDS,
   formatRetryWait,
   getEmailCooldownStatus,
   hashEmailKey,
+  isEmailNotConfirmedError,
   isEmailRateLimitError,
   isObfuscatedExistingUserSignUp,
   recordAuthEmailCooldown,
@@ -632,6 +634,54 @@ async function runTests() {
     assert.ok(authModalSrc.includes('Resend verification email'), 'AuthModal must expose cooldown-guarded verification resend');
   }
   console.log('✓ 5. Supabase Auth email rate-limit, cooldown locking, and duplicate-signup UX invariants verified.');
+
+  // =========================================================================
+  // 6. Existing Unconfirmed User Sign-In ("Email not confirmed") UX & Security
+  // =========================================================================
+  {
+    assert.strictEqual(isEmailNotConfirmedError({ code: 'email_not_confirmed', message: 'Email not confirmed' }), true);
+    assert.strictEqual(isEmailNotConfirmedError({ message: 'Email not confirmed' }), true);
+    assert.strictEqual(isEmailNotConfirmedError({ message: 'Invalid login credentials' }), false);
+
+    const unconfirmed = classifySignInError({ code: 'email_not_confirmed', message: 'Email not confirmed' });
+    assert.strictEqual(unconfirmed.code, 'EMAIL_NOT_CONFIRMED');
+    assert.strictEqual(unconfirmed.isEmailNotConfirmed, true);
+    assert.strictEqual(unconfirmed.isRateLimit, false);
+    assert.ok(/verification pending/i.test(unconfirmed.message));
+    assert.ok(/resend/i.test(unconfirmed.message));
+
+    const signInRateLimited = classifySignInError({
+      status: 429,
+      message: 'For security purposes, you can only request this after 30 seconds.',
+    });
+    assert.strictEqual(signInRateLimited.code, 'EMAIL_RATE_LIMIT_EXCEEDED');
+    assert.strictEqual(signInRateLimited.isEmailNotConfirmed, false);
+    assert.strictEqual(signInRateLimited.isRateLimit, true);
+    assert.strictEqual(signInRateLimited.retryAfterSeconds, 30);
+
+    const badCreds = classifySignInError({ message: 'Invalid login credentials' });
+    assert.strictEqual(badCreds.code, 'AUTH_SIGNIN_ERROR');
+    assert.strictEqual(badCreds.isEmailNotConfirmed, false);
+    assert.strictEqual(badCreds.isRateLimit, false);
+
+    const authCtxSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/contexts/AuthContext.tsx'), 'utf8');
+    assert.ok(authCtxSrc.includes('classifySignInError'), 'AuthContext.signIn must classify EMAIL_NOT_CONFIRMED errors');
+    assert.ok(authCtxSrc.includes('emailNotConfirmed: classified.isEmailNotConfirmed'), 'AuthContext.signIn must return emailNotConfirmed flag');
+    assert.ok(authCtxSrc.includes("type: 'signup'"), 'resendVerificationEmail must use Supabase signup resend flow');
+
+    const loginPageSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/common/LoginPage.tsx'), 'utf8');
+    assert.ok(loginPageSrc.includes('EMAIL_NOT_CONFIRMED'), 'LoginPage must handle EMAIL_NOT_CONFIRMED state');
+    assert.ok(loginPageSrc.includes('EXISTING_UNVERIFIED_ACCOUNT'), 'LoginPage must block duplicate signup for pending unconfirmed account');
+    assert.ok(loginPageSrc.includes('Verification Status: Email Confirmation Pending'), 'LoginPage must display explicit verification-pending status');
+    assert.ok(loginPageSrc.includes('canResendFromAlert'), 'LoginPage must expose Resend verification email directly from Sign In alert');
+
+    const authModalSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/common/AuthModal.tsx'), 'utf8');
+    assert.ok(authModalSrc.includes('EMAIL_NOT_CONFIRMED'), 'AuthModal must handle EMAIL_NOT_CONFIRMED state');
+    assert.ok(authModalSrc.includes('EXISTING_UNVERIFIED_ACCOUNT'), 'AuthModal must block duplicate signup for pending unconfirmed account');
+    assert.ok(authModalSrc.includes('Verification Status: Email Confirmation Pending'), 'AuthModal must display explicit verification-pending status');
+    assert.ok(authModalSrc.includes('canResendFromAlert'), 'AuthModal must expose Resend verification email directly from Sign In alert');
+  }
+  console.log('✓ 6. Existing unconfirmed user detection, Sign In resend UX, and duplicate-signup prevention verified.');
 
   console.log('ALL AUTHENTICATION SESSION & MT5 REGISTRATION TESTS PASSED!');
 }

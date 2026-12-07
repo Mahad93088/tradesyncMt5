@@ -26,6 +26,14 @@ export interface ClassifiedAuthEmailError {
   message: string;
 }
 
+export interface ClassifiedSignInError {
+  code: 'EMAIL_NOT_CONFIRMED' | 'EMAIL_RATE_LIMIT_EXCEEDED' | 'AUTH_SIGNIN_ERROR';
+  isEmailNotConfirmed: boolean;
+  isRateLimit: boolean;
+  retryAfterSeconds?: number;
+  message: string;
+}
+
 let inMemoryCooldownState: AuthEmailCooldownState | null = null;
 
 /**
@@ -290,6 +298,51 @@ export const classifyAuthEmailError = (
     code: 'AUTH_EMAIL_ERROR',
     isRateLimit: false,
     isAlreadyRegistered: false,
+    message: rawMessage,
+  };
+};
+
+export const isEmailNotConfirmedError = (err: any): boolean => {
+  if (!err) return false;
+  const code = String(err.code || '').toLowerCase();
+  const msg = String(typeof err === 'string' ? err : err.message || err.error_description || '');
+  return (
+    code === 'email_not_confirmed' ||
+    /email not confirmed/i.test(msg) ||
+    /email.*not verified/i.test(msg) ||
+    /confirm your email/i.test(msg)
+  );
+};
+
+export const classifySignInError = (err: any): ClassifiedSignInError => {
+  if (isEmailNotConfirmedError(err)) {
+    return {
+      code: 'EMAIL_NOT_CONFIRMED',
+      isEmailNotConfirmed: true,
+      isRateLimit: false,
+      message:
+        'Email verification pending: This account already exists, but its email address has not been confirmed yet. Check your inbox or spam folder for the confirmation link, or resend the verification email below.',
+    };
+  }
+
+  if (isEmailRateLimitError(err)) {
+    const retryAfterSeconds = extractRetryAfterSeconds(err, DEFAULT_RATE_LIMIT_RETRY_SECONDS);
+    return {
+      code: 'EMAIL_RATE_LIMIT_EXCEEDED',
+      isEmailNotConfirmed: false,
+      isRateLimit: true,
+      retryAfterSeconds,
+      message: `Too many authentication attempts. Please wait ${formatRetryWait(retryAfterSeconds)} before trying again.`,
+    };
+  }
+
+  const rawMessage = String(
+    typeof err === 'string' ? err : err?.message || err?.error_description || 'Invalid credentials or unable to reach authentication service.'
+  );
+  return {
+    code: 'AUTH_SIGNIN_ERROR',
+    isEmailNotConfirmed: false,
+    isRateLimit: false,
     message: rawMessage,
   };
 };

@@ -4,6 +4,7 @@ import { supabase, isSupabaseConfigured, DbProfile } from '../lib/supabase';
 import { ensureValidSession, registerSessionBridge } from '../lib/sessionManager';
 import {
   classifyAuthEmailError,
+  classifySignInError,
   DEFAULT_EMAIL_COOLDOWN_SECONDS,
   getEmailCooldownStatus,
   isObfuscatedExistingUserSignUp,
@@ -44,7 +45,12 @@ interface AuthContextType {
     code?: string;
     cooldownSeconds?: number;
   }>;
-  signIn: (email: string, password: string) => Promise<{ success: boolean; error?: string }>;
+  signIn: (email: string, password: string) => Promise<{
+    success: boolean;
+    error?: string;
+    code?: string;
+    emailNotConfirmed?: boolean;
+  }>;
   signOut: () => Promise<void>;
   resetPassword: (email: string) => Promise<{
     success: boolean;
@@ -504,8 +510,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
 
       if (error) {
-        setAuthError(error.message);
-        return { success: false, error: error.message };
+        const classified = classifySignInError(error);
+        setAuthError(classified.message);
+        return {
+          success: false,
+          code: classified.code,
+          emailNotConfirmed: classified.isEmailNotConfirmed,
+          error: classified.message,
+        };
       }
 
       if (!data.session?.access_token || !data.user) {
@@ -529,9 +541,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       return { success: true };
     } catch (err: any) {
-      const msg = err.message || 'An error occurred during sign in';
-      setAuthError(msg);
-      return { success: false, error: msg };
+      const classified = classifySignInError(err);
+      setAuthError(classified.message);
+      return {
+        success: false,
+        code: classified.code,
+        emailNotConfirmed: classified.isEmailNotConfirmed,
+        error: classified.message,
+      };
     }
   };
 
