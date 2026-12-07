@@ -2,6 +2,13 @@ import React, { createContext, useContext, useState, useEffect, useRef } from 'r
 import { Session, User as SupabaseUser } from '@supabase/supabase-js';
 import { supabase, isSupabaseConfigured, DbProfile } from '../lib/supabase';
 import { ensureValidSession, registerSessionBridge } from '../lib/sessionManager';
+import {
+  classifyAuthEmailError,
+  DEFAULT_EMAIL_COOLDOWN_SECONDS,
+  getEmailCooldownStatus,
+  isObfuscatedExistingUserSignUp,
+  recordAuthEmailCooldown,
+} from '../lib/authEmailRateLimit';
 import { User, UserRole } from '../types';
 
 interface AuthContextType {
@@ -23,10 +30,28 @@ interface AuthContextType {
     email: string,
     password: string,
     fullName: string
-  ) => Promise<{ success: boolean; error?: string; requiresEmailConfirmation?: boolean }>;
+  ) => Promise<{
+    success: boolean;
+    error?: string;
+    code?: string;
+    requiresEmailConfirmation?: boolean;
+    existingAccountNotice?: boolean;
+    cooldownSeconds?: number;
+  }>;
+  resendVerificationEmail: (email: string) => Promise<{
+    success: boolean;
+    error?: string;
+    code?: string;
+    cooldownSeconds?: number;
+  }>;
   signIn: (email: string, password: string) => Promise<{ success: boolean; error?: string }>;
   signOut: () => Promise<void>;
-  resetPassword: (email: string) => Promise<{ success: boolean; error?: string }>;
+  resetPassword: (email: string) => Promise<{
+    success: boolean;
+    error?: string;
+    code?: string;
+    cooldownSeconds?: number;
+  }>;
   updatePassword: (newPassword: string) => Promise<{ success: boolean; error?: string }>;
   clearRecoveryMode: () => void;
 
@@ -71,6 +96,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const activeSessionRef = useRef<Session | null>(null);
   const authVersionRef = useRef<number>(0);
   const initPromiseRef = useRef<Promise<void>>(Promise.resolve());
+  const emailAuthInFlightRef = useRef<boolean>(false);
 
   const applySessionState = (nextSession: Session | null) => {
     const validNext = nextSession?.access_token && nextSession?.user ? nextSession : null;
@@ -246,22 +272,45 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [configured]);
 
-  // Public Sign Up - STRICT ZERO SELF-ASSIGNED ADMIN
+  // Public Sign Up - STRICT ZERO SELF-ASSIGNED ADMIN + Cooldown / Rate-Limit Protection
   const signUp = async (email: string, password: string, fullName: string) => {
     setAuthError(null);
     if (!configured) {
       return { success: false, error: 'Supabase credentials are not configured in environment.' };
     }
 
+    const trimmedEmail = email.trim();
+    if (emailAuthInFlightRef.current) {
+      return {
+        success: false,
+        code: 'REQUEST_IN_PROGRESS',
+        error: 'A registration request is already in progress. Please wait a moment.',
+      };
+    }
+
+    const cooldown = getEmailCooldownStatus('signup', trimmedEmail);
+    if (cooldown.blocked) {
+      const msg = cooldown.message || 'Please wait before requesting another verification email.';
+      setAuthError(msg);
+      return {
+        success: false,
+        code: cooldown.kind === 'rate_limit' ? 'EMAIL_RATE_LIMIT_EXCEEDED' : 'COOLDOWN_ACTIVE',
+        error: msg,
+        cooldownSeconds: cooldown.remainingSeconds,
+      };
+    }
+
+    emailAuthInFlightRef.current = true;
     try {
       // SECURITY ENFORCEMENT:
       // Even if an attacker passes 'role: admin' in options, we explicitly sanitize metadata
       // and only pass full_name. Furthermore, the database trigger on auth.users strictly
       // forces role = 'trader'.
       const { data, error } = await supabase.auth.signUp({
-        email: email.trim(),
+        email: trimmedEmail,
         password,
         options: {
+          emailRedirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
           data: {
             full_name: fullName.trim(),
           },
@@ -269,8 +318,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
 
       if (error) {
-        setAuthError(error.message);
-        return { success: false, error: error.message };
+        const classified = classifyAuthEmailError(error, 'signup');
+        if (classified.isRateLimit && classified.retryAfterSeconds) {
+          recordAuthEmailCooldown({
+            kind: 'rate_limit',
+            action: 'signup',
+            durationSeconds: classified.retryAfterSeconds,
+            email: trimmedEmail,
+          });
+        }
+        setAuthError(classified.message);
+        return {
+          success: false,
+          code: classified.code,
+          error: classified.message,
+          cooldownSeconds: classified.retryAfterSeconds,
+        };
       }
 
       if (data.session?.access_token && data.user) {
@@ -298,14 +361,132 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (data.user) {
         applySessionState(null);
         setProfile(null);
-        return { success: true, requiresEmailConfirmation: true };
+        const existingAccountNotice = isObfuscatedExistingUserSignUp(data);
+        recordAuthEmailCooldown({
+          kind: 'cooldown',
+          action: 'signup',
+          durationSeconds: DEFAULT_EMAIL_COOLDOWN_SECONDS,
+          email: trimmedEmail,
+        });
+        return {
+          success: true,
+          requiresEmailConfirmation: true,
+          existingAccountNotice,
+          cooldownSeconds: DEFAULT_EMAIL_COOLDOWN_SECONDS,
+        };
       }
 
       return { success: false, error: 'Registration did not return a user record.' };
     } catch (err: any) {
-      const msg = err.message || 'An error occurred during registration';
+      const classified = classifyAuthEmailError(err, 'signup');
+      if (classified.isRateLimit && classified.retryAfterSeconds) {
+        recordAuthEmailCooldown({
+          kind: 'rate_limit',
+          action: 'signup',
+          durationSeconds: classified.retryAfterSeconds,
+          email: trimmedEmail,
+        });
+      }
+      setAuthError(classified.message);
+      return {
+        success: false,
+        code: classified.code,
+        error: classified.message,
+        cooldownSeconds: classified.retryAfterSeconds,
+      };
+    } finally {
+      emailAuthInFlightRef.current = false;
+    }
+  };
+
+  // Cooldown-guarded Verification Email Resend (never auto-verifies or bypasses Supabase limits)
+  const resendVerificationEmail = async (email: string) => {
+    setAuthError(null);
+    if (!configured) {
+      return { success: false, error: 'Supabase credentials are not configured in environment.' };
+    }
+
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
+      return { success: false, error: 'Enter your email address before requesting a verification link.' };
+    }
+
+    if (emailAuthInFlightRef.current) {
+      return {
+        success: false,
+        code: 'REQUEST_IN_PROGRESS',
+        error: 'An email request is already in progress. Please wait a moment.',
+      };
+    }
+
+    const cooldown = getEmailCooldownStatus('resend', trimmedEmail);
+    if (cooldown.blocked) {
+      const msg = cooldown.message || 'Please wait before resending a verification email.';
       setAuthError(msg);
-      return { success: false, error: msg };
+      return {
+        success: false,
+        code: cooldown.kind === 'rate_limit' ? 'EMAIL_RATE_LIMIT_EXCEEDED' : 'COOLDOWN_ACTIVE',
+        error: msg,
+        cooldownSeconds: cooldown.remainingSeconds,
+      };
+    }
+
+    emailAuthInFlightRef.current = true;
+    try {
+      const { error } = await supabase.auth.resend({
+        type: 'signup',
+        email: trimmedEmail,
+        options:
+          typeof window !== 'undefined'
+            ? { emailRedirectTo: window.location.origin }
+            : undefined,
+      });
+
+      if (error) {
+        const classified = classifyAuthEmailError(error, 'resend');
+        if (classified.isRateLimit && classified.retryAfterSeconds) {
+          recordAuthEmailCooldown({
+            kind: 'rate_limit',
+            action: 'resend',
+            durationSeconds: classified.retryAfterSeconds,
+            email: trimmedEmail,
+          });
+        }
+        setAuthError(classified.message);
+        return {
+          success: false,
+          code: classified.code,
+          error: classified.message,
+          cooldownSeconds: classified.retryAfterSeconds,
+        };
+      }
+
+      recordAuthEmailCooldown({
+        kind: 'cooldown',
+        action: 'resend',
+        durationSeconds: DEFAULT_EMAIL_COOLDOWN_SECONDS,
+        email: trimmedEmail,
+      });
+      return { success: true, cooldownSeconds: DEFAULT_EMAIL_COOLDOWN_SECONDS };
+    } catch (err: any) {
+      const classified = classifyAuthEmailError(err, 'resend');
+      if (classified.isRateLimit && classified.retryAfterSeconds) {
+        recordAuthEmailCooldown({
+          kind: 'rate_limit',
+          action: 'resend',
+          durationSeconds: classified.retryAfterSeconds,
+          email: trimmedEmail,
+        });
+      }
+      setAuthError(classified.message);
+      return {
+        success: false,
+        code: classified.code,
+        error: classified.message,
+        cooldownSeconds: classified.retryAfterSeconds,
+      };
+    } finally {
+      emailAuthInFlightRef.current = false;
     }
   };
 
@@ -377,23 +558,81 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  // Password Reset Request
+  // Password Reset Request with rate-limit & cooldown protection
   const resetPassword = async (email: string) => {
     setAuthError(null);
     if (!configured) {
       return { success: false, error: 'Supabase credentials are not configured.' };
     }
 
+    const trimmedEmail = email.trim();
+    if (emailAuthInFlightRef.current) {
+      return {
+        success: false,
+        code: 'REQUEST_IN_PROGRESS',
+        error: 'A password recovery request is already in progress. Please wait a moment.',
+      };
+    }
+
+    const cooldown = getEmailCooldownStatus('reset', trimmedEmail);
+    if (cooldown.blocked) {
+      const msg = cooldown.message || 'Please wait before requesting another password reset email.';
+      setAuthError(msg);
+      return {
+        success: false,
+        code: cooldown.kind === 'rate_limit' ? 'EMAIL_RATE_LIMIT_EXCEEDED' : 'COOLDOWN_ACTIVE',
+        error: msg,
+        cooldownSeconds: cooldown.remainingSeconds,
+      };
+    }
+
+    emailAuthInFlightRef.current = true;
     try {
-      const { error } = await supabase.auth.resetPasswordForEmail(email, {
-        redirectTo: window.location.origin,
+      const { error } = await supabase.auth.resetPasswordForEmail(trimmedEmail, {
+        redirectTo: typeof window !== 'undefined' ? window.location.origin : '',
       });
       if (error) {
-        return { success: false, error: error.message };
+        const classified = classifyAuthEmailError(error, 'reset');
+        if (classified.isRateLimit && classified.retryAfterSeconds) {
+          recordAuthEmailCooldown({
+            kind: 'rate_limit',
+            action: 'reset',
+            durationSeconds: classified.retryAfterSeconds,
+            email: trimmedEmail,
+          });
+        }
+        return {
+          success: false,
+          code: classified.code,
+          error: classified.message,
+          cooldownSeconds: classified.retryAfterSeconds,
+        };
       }
-      return { success: true };
+      recordAuthEmailCooldown({
+        kind: 'cooldown',
+        action: 'reset',
+        durationSeconds: DEFAULT_EMAIL_COOLDOWN_SECONDS,
+        email: trimmedEmail,
+      });
+      return { success: true, cooldownSeconds: DEFAULT_EMAIL_COOLDOWN_SECONDS };
     } catch (err: any) {
-      return { success: false, error: err.message || 'Failed to send reset email' };
+      const classified = classifyAuthEmailError(err, 'reset');
+      if (classified.isRateLimit && classified.retryAfterSeconds) {
+        recordAuthEmailCooldown({
+          kind: 'rate_limit',
+          action: 'reset',
+          durationSeconds: classified.retryAfterSeconds,
+          email: trimmedEmail,
+        });
+      }
+      return {
+        success: false,
+        code: classified.code,
+        error: classified.message,
+        cooldownSeconds: classified.retryAfterSeconds,
+      };
+    } finally {
+      emailAuthInFlightRef.current = false;
     }
   };
 
@@ -568,6 +807,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         demoSandboxActive,
         authError,
         signUp,
+        resendVerificationEmail,
         signIn,
         signOut,
         resetPassword,

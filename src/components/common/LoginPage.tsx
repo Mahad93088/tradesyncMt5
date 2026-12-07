@@ -15,6 +15,7 @@ import {
   Check,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { formatRetryWait, getEmailCooldownStatus } from '../../lib/authEmailRateLimit';
 
 const REMEMBERED_EMAIL_KEY = 'tradesync_remembered_email';
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -145,6 +146,7 @@ export const LoginPage: React.FC = () => {
     isRecoveryMode,
     signIn,
     signUp,
+    resendVerificationEmail,
     resetPassword,
     updatePassword,
     clearRecoveryMode,
@@ -178,12 +180,29 @@ export const LoginPage: React.FC = () => {
   const [showConfirmNewPassword, setShowConfirmNewPassword] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [pendingVerificationEmail, setPendingVerificationEmail] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  const activeEmailAction = activeTab === 'reset' ? 'reset' : 'signup';
+  const emailCooldown = getEmailCooldownStatus(activeEmailAction, email, nowMs);
+  const resendCooldown = getEmailCooldownStatus('resend', pendingVerificationEmail || email, nowMs);
+
+  useEffect(() => {
+    if (!emailCooldown.blocked && !resendCooldown.blocked) return;
+    const timer = setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [emailCooldown.blocked, resendCooldown.blocked]);
 
   useEffect(() => {
     setErrorMsg(null);
+    setErrorCode(null);
     setSuccessMsg(null);
     setFieldErrors({});
   }, [activeTab, isRecoveryMode]);
@@ -246,7 +265,9 @@ export const LoginPage: React.FC = () => {
 
   const handleSignUp = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting || resending) return;
     setErrorMsg(null);
+    setErrorCode(null);
     setSuccessMsg(null);
 
     const nextErrors: Record<string, string> = {};
@@ -272,27 +293,74 @@ export const LoginPage: React.FC = () => {
       return;
     }
 
+    const activeCooldown = getEmailCooldownStatus('signup', trimmedEmail);
+    if (activeCooldown.blocked) {
+      setNowMs(Date.now());
+      setErrorCode(activeCooldown.kind === 'rate_limit' ? 'EMAIL_RATE_LIMIT_EXCEEDED' : 'COOLDOWN_ACTIVE');
+      setErrorMsg(activeCooldown.message);
+      return;
+    }
+
     setFieldErrors({});
     setSubmitting(true);
     const res = await signUp(trimmedEmail, password, trimmedName);
     setSubmitting(false);
+    setNowMs(Date.now());
 
     if (res.success) {
-      setSuccessMsg(
-        res.requiresEmailConfirmation
-          ? 'Trader account created. Please check your inbox and confirm your email address, then sign in to continue.'
-          : 'Trader account created. Signing you into your workspace...'
-      );
+      if (res.requiresEmailConfirmation) {
+        setPendingVerificationEmail(trimmedEmail);
+        setSuccessMsg(
+          res.existingAccountNotice
+            ? 'Your request has been processed. If an account with this email already exists, please sign in or use Forgot Password. Otherwise, check your inbox and spam folder to confirm your email.'
+            : 'Trader account created. Please check your inbox and spam folder to confirm your email address, then sign in to continue.'
+        );
+      } else {
+        setPendingVerificationEmail(null);
+        setSuccessMsg('Trader account created. Signing you into your workspace...');
+      }
       setPassword('');
       setConfirmPassword('');
     } else {
+      setErrorCode(res.code || null);
       setErrorMsg(res.error || 'Unable to register account.');
+    }
+  };
+
+  const handleResendVerification = async () => {
+    const targetEmail = (pendingVerificationEmail || email).trim();
+    if (!targetEmail || resending || submitting) return;
+    setErrorMsg(null);
+    setErrorCode(null);
+
+    const activeCooldown = getEmailCooldownStatus('resend', targetEmail);
+    if (activeCooldown.blocked) {
+      setNowMs(Date.now());
+      setErrorCode(activeCooldown.kind === 'rate_limit' ? 'EMAIL_RATE_LIMIT_EXCEEDED' : 'COOLDOWN_ACTIVE');
+      setErrorMsg(activeCooldown.message);
+      return;
+    }
+
+    setResending(true);
+    const res = await resendVerificationEmail(targetEmail);
+    setResending(false);
+    setNowMs(Date.now());
+
+    if (res.success) {
+      setSuccessMsg(
+        `Verification email sent to ${targetEmail}. Please check your inbox and spam folder before requesting another link.`
+      );
+    } else {
+      setErrorCode(res.code || null);
+      setErrorMsg(res.error || 'Unable to resend verification email right now.');
     }
   };
 
   const handleReset = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting || resending) return;
     setErrorMsg(null);
+    setErrorCode(null);
     setSuccessMsg(null);
 
     const trimmedEmail = email.trim();
@@ -302,14 +370,24 @@ export const LoginPage: React.FC = () => {
       return;
     }
 
+    const activeCooldown = getEmailCooldownStatus('reset', trimmedEmail);
+    if (activeCooldown.blocked) {
+      setNowMs(Date.now());
+      setErrorCode(activeCooldown.kind === 'rate_limit' ? 'EMAIL_RATE_LIMIT_EXCEEDED' : 'COOLDOWN_ACTIVE');
+      setErrorMsg(activeCooldown.message);
+      return;
+    }
+
     setFieldErrors({});
     setSubmitting(true);
     const res = await resetPassword(trimmedEmail);
     setSubmitting(false);
+    setNowMs(Date.now());
 
     if (res.success) {
-      setSuccessMsg('Password recovery instructions sent. Check your inbox to set a new password.');
+      setSuccessMsg('Password recovery instructions sent. Check your inbox and spam folder to set a new password.');
     } else {
+      setErrorCode(res.code || null);
       setErrorMsg(res.error || 'Failed to dispatch password reset email.');
     }
   };
@@ -649,23 +727,88 @@ export const LoginPage: React.FC = () => {
                   </div>
                 )}
 
-                {errorMsg && (
-                  <div
-                    role="alert"
-                    className="flex items-start gap-2.5 rounded-xl border border-rose-500/35 bg-rose-500/10 p-3.5 text-xs text-rose-200"
-                  >
-                    <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400 mt-0.5" />
-                    <span className="leading-relaxed">{errorMsg}</span>
-                  </div>
-                )}
+                {(() => {
+                  const activeRateLimitNotice =
+                    !errorMsg &&
+                    emailCooldown.blocked &&
+                    emailCooldown.kind === 'rate_limit' &&
+                    (activeTab === 'signup' || activeTab === 'reset');
+                  const displayError = errorMsg || (activeRateLimitNotice ? emailCooldown.message : null);
+                  const isRateLimit =
+                    errorCode === 'EMAIL_RATE_LIMIT_EXCEEDED' || activeRateLimitNotice;
+
+                  if (!displayError) return null;
+                  return (
+                    <div
+                      role="alert"
+                      className={`flex flex-col gap-2 rounded-xl border p-3.5 text-xs ${
+                        isRateLimit
+                          ? 'border-amber-500/40 bg-amber-500/10 text-amber-100'
+                          : 'border-rose-500/35 bg-rose-500/10 text-rose-200'
+                      }`}
+                    >
+                      <div className="flex items-start gap-2.5">
+                        <AlertTriangle
+                          className={`h-4 w-4 shrink-0 mt-0.5 ${
+                            isRateLimit ? 'text-amber-400' : 'text-rose-400'
+                          }`}
+                        />
+                        <span className="leading-relaxed">{displayError}</span>
+                      </div>
+                      {(isRateLimit || errorCode === 'ALREADY_REGISTERED') && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pl-6 pt-1">
+                          {emailCooldown.blocked && (
+                            <span className="font-mono text-[11px] text-amber-300">
+                              Retry available in {formatRetryWait(emailCooldown.remainingSeconds)}
+                            </span>
+                          )}
+                          {activeTab !== 'signin' && (
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab('signin')}
+                              className="font-semibold text-[#93C5FD] hover:text-white underline underline-offset-2"
+                            >
+                              Switch to Sign In
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {successMsg && (
                   <div
                     role="status"
-                    className="flex items-start gap-2.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3.5 text-xs text-emerald-200"
+                    className="flex flex-col gap-2.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3.5 text-xs text-emerald-200"
                   >
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400 mt-0.5" />
-                    <span className="leading-relaxed">{successMsg}</span>
+                    <div className="flex items-start gap-2.5">
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400 mt-0.5" />
+                      <span className="leading-relaxed">{successMsg}</span>
+                    </div>
+                    {activeTab === 'signup' && pendingVerificationEmail && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pl-6 pt-1 border-t border-emerald-500/20">
+                        <button
+                          type="button"
+                          onClick={handleResendVerification}
+                          disabled={resending || submitting || resendCooldown.blocked}
+                          className="font-semibold text-emerald-100 hover:text-white disabled:opacity-50 disabled:cursor-not-allowed underline underline-offset-2"
+                        >
+                          {resending
+                            ? 'Sending verification email...'
+                            : resendCooldown.blocked
+                            ? `Resend available in ${formatRetryWait(resendCooldown.remainingSeconds)}`
+                            : 'Resend verification email'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('signin')}
+                          className="font-semibold text-[#93C5FD] hover:text-white"
+                        >
+                          Go to Sign In
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -906,11 +1049,17 @@ export const LoginPage: React.FC = () => {
 
                     <button
                       type="submit"
-                      disabled={submitting || !isConfigured}
+                      disabled={submitting || resending || !isConfigured || emailCooldown.blocked}
                       className="w-full min-h-[44px] rounded-xl bg-[#3478F6] hover:bg-[#2563EB] active:bg-[#1D4ED8] disabled:opacity-50 disabled:cursor-not-allowed py-2.5 px-4 text-sm font-semibold text-white shadow-sm transition-colors duration-150 flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3478F6] focus-visible:ring-offset-2 focus-visible:ring-offset-[#17243A]"
                     >
                       {submitting && <RefreshCw className="h-4 w-4 animate-spin" />}
-                      <span>{submitting ? 'Creating Account...' : 'Create Account'}</span>
+                      <span>
+                        {submitting
+                          ? 'Creating Account...'
+                          : emailCooldown.blocked
+                          ? `Retry in ${formatRetryWait(emailCooldown.remainingSeconds)}`
+                          : 'Create Account'}
+                      </span>
                     </button>
 
                     <div className="pt-3 border-t border-[#24344F] text-center text-xs text-slate-400">
@@ -956,11 +1105,17 @@ export const LoginPage: React.FC = () => {
 
                     <button
                       type="submit"
-                      disabled={submitting || !isConfigured}
+                      disabled={submitting || resending || !isConfigured || emailCooldown.blocked}
                       className="w-full min-h-[44px] rounded-xl bg-[#3478F6] hover:bg-[#2563EB] active:bg-[#1D4ED8] disabled:opacity-50 disabled:cursor-not-allowed py-2.5 px-4 text-sm font-semibold text-white shadow-sm transition-colors duration-150 flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3478F6] focus-visible:ring-offset-2 focus-visible:ring-offset-[#17243A]"
                     >
                       {submitting && <RefreshCw className="h-4 w-4 animate-spin" />}
-                      <span>{submitting ? 'Sending Recovery Link...' : 'Send Recovery Link'}</span>
+                      <span>
+                        {submitting
+                          ? 'Sending Recovery Link...'
+                          : emailCooldown.blocked
+                          ? `Retry in ${formatRetryWait(emailCooldown.remainingSeconds)}`
+                          : 'Send Recovery Link'}
+                      </span>
                     </button>
 
                     <div className="pt-3 border-t border-[#24344F] text-center">

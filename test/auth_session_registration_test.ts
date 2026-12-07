@@ -12,6 +12,18 @@ import {
   parseJwtPayload,
   registerSessionBridge,
 } from '../src/lib/sessionManager.js';
+import {
+  classifyAuthEmailError,
+  clearAuthEmailCooldown,
+  DEFAULT_EMAIL_COOLDOWN_SECONDS,
+  DEFAULT_RATE_LIMIT_RETRY_SECONDS,
+  formatRetryWait,
+  getEmailCooldownStatus,
+  hashEmailKey,
+  isEmailRateLimitError,
+  isObfuscatedExistingUserSignUp,
+  recordAuthEmailCooldown,
+} from '../src/lib/authEmailRateLimit.js';
 
 function makeUnsignedJwt(payload: Record<string, any>): string {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
@@ -499,6 +511,127 @@ async function runTests() {
     assert.ok(appCtxSrc.includes('accessToken: verifiedSession.access_token'), 'AppContext.connectMT5Account must forward verified access token');
   }
   console.log('✓ 4. Frontend session synchronization, single-flight refresh, and token propagation invariants verified.');
+
+  // =========================================================================
+  // 5. Supabase Auth Email Rate-Limit, Cooldown & Duplicate Signup Protection
+  // =========================================================================
+  {
+    clearAuthEmailCooldown();
+
+    // 5a. Error classification for Supabase rate-limit & already-registered errors
+    assert.strictEqual(isEmailRateLimitError({ message: 'email rate limit exceeded', status: 429 }), true);
+    assert.strictEqual(isEmailRateLimitError({ code: 'over_email_send_rate_limit', message: 'limit' }), true);
+    assert.strictEqual(
+      isEmailRateLimitError({ message: 'For security purposes, you can only request this after 45 seconds.' }),
+      true
+    );
+    assert.strictEqual(isEmailRateLimitError({ message: 'Invalid login credentials' }), false);
+
+    const rateErr = classifyAuthEmailError(
+      { status: 429, code: 'over_email_send_rate_limit', message: 'email rate limit exceeded' },
+      'signup'
+    );
+    assert.strictEqual(rateErr.code, 'EMAIL_RATE_LIMIT_EXCEEDED');
+    assert.strictEqual(rateErr.isRateLimit, true);
+    assert.strictEqual(rateErr.retryAfterSeconds, DEFAULT_RATE_LIMIT_RETRY_SECONDS);
+    assert.ok(/rate limit exceeded/i.test(rateErr.message));
+    assert.ok(/sign in/i.test(rateErr.message));
+
+    const secRateErr = classifyAuthEmailError(
+      { message: 'For security purposes, you can only request this after 45 seconds.' },
+      'resend'
+    );
+    assert.strictEqual(secRateErr.isRateLimit, true);
+    assert.strictEqual(secRateErr.retryAfterSeconds, 45);
+
+    const dupErr = classifyAuthEmailError(
+      { code: 'user_already_exists', message: 'User already registered' },
+      'signup'
+    );
+    assert.strictEqual(dupErr.code, 'ALREADY_REGISTERED');
+    assert.strictEqual(dupErr.isAlreadyRegistered, true);
+    assert.ok(/already exists/i.test(dupErr.message));
+
+    // 5b. Obfuscated existing confirmed user detection (GoTrue identities: [])
+    assert.strictEqual(
+      isObfuscatedExistingUserSignUp({ user: { identities: [] }, session: null }),
+      true
+    );
+    assert.strictEqual(
+      isObfuscatedExistingUserSignUp({ user: { identities: [{ id: '1' }] }, session: null }),
+      false
+    );
+    assert.strictEqual(
+      isObfuscatedExistingUserSignUp({ user: { identities: [] }, session: { access_token: 'tok' } }),
+      false
+    );
+
+    // 5c. Cooldown tracking: blocks duplicate signup/resend for same email, global block on rate_limit
+    const baseNow = 1_700_000_000_000;
+    const savedState = recordAuthEmailCooldown({
+      kind: 'cooldown',
+      action: 'signup',
+      durationSeconds: DEFAULT_EMAIL_COOLDOWN_SECONDS,
+      email: 'Trader@Example.com',
+      nowMs: baseNow,
+    });
+    assert.strictEqual(savedState.emailKey, hashEmailKey('trader@example.com'));
+    assert.ok(!String(savedState.emailKey).includes('trader@example.com'), 'Raw email must never be stored in cooldown state');
+
+    const sameEmailSignup = getEmailCooldownStatus('signup', 'trader@example.com', baseNow + 10_000);
+    assert.strictEqual(sameEmailSignup.blocked, true);
+    assert.strictEqual(sameEmailSignup.kind, 'cooldown');
+    assert.strictEqual(sameEmailSignup.remainingSeconds, 50);
+
+    const sameEmailResend = getEmailCooldownStatus('resend', 'trader@example.com', baseNow + 10_000);
+    assert.strictEqual(sameEmailResend.blocked, true);
+
+    const otherEmailSignup = getEmailCooldownStatus('signup', 'other@example.com', baseNow + 10_000);
+    assert.strictEqual(otherEmailSignup.blocked, false);
+
+    // Rate-limit pause blocks all auth email actions across emails and cannot be shortened by normal cooldown
+    recordAuthEmailCooldown({
+      kind: 'rate_limit',
+      action: 'signup',
+      durationSeconds: 180,
+      email: 'trader@example.com',
+      nowMs: baseNow,
+    });
+    recordAuthEmailCooldown({
+      kind: 'cooldown',
+      action: 'resend',
+      durationSeconds: 60,
+      email: 'other@example.com',
+      nowMs: baseNow + 1000,
+    });
+
+    const resetDuringLimit = getEmailCooldownStatus('reset', 'other@example.com', baseNow + 30_000);
+    assert.strictEqual(resetDuringLimit.blocked, true);
+    assert.strictEqual(resetDuringLimit.kind, 'rate_limit');
+    assert.strictEqual(resetDuringLimit.remainingSeconds, 150);
+    assert.strictEqual(formatRetryWait(150), '2m 30s');
+
+    const expiredLimit = getEmailCooldownStatus('signup', 'other@example.com', baseNow + 181_000);
+    assert.strictEqual(expiredLimit.blocked, false);
+    clearAuthEmailCooldown();
+
+    // 5d. AuthContext, LoginPage & AuthModal security and duplicate-prevention invariants
+    const authCtxSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/contexts/AuthContext.tsx'), 'utf8');
+    assert.ok(authCtxSrc.includes('emailAuthInFlightRef'), 'AuthContext must prevent concurrent duplicate email auth calls');
+    assert.ok(authCtxSrc.includes('resendVerificationEmail'), 'AuthContext must expose cooldown-guarded resendVerificationEmail');
+    assert.ok(authCtxSrc.includes('isObfuscatedExistingUserSignUp'), 'AuthContext must detect obfuscated existing-user signups');
+    assert.ok(!authCtxSrc.includes('email_confirm: true'), 'Public AuthContext must never auto-confirm user emails');
+
+    const loginPageSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/common/LoginPage.tsx'), 'utf8');
+    assert.ok(loginPageSrc.includes('emailCooldown.blocked'), 'LoginPage must disable repeated signup/reset during cooldown');
+    assert.ok(loginPageSrc.includes('Resend verification email'), 'LoginPage must expose cooldown-guarded verification resend');
+    assert.ok(loginPageSrc.includes('Switch to Sign In'), 'LoginPage must direct existing/rate-limited users to Sign In');
+
+    const authModalSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/common/AuthModal.tsx'), 'utf8');
+    assert.ok(authModalSrc.includes('emailCooldown.blocked'), 'AuthModal must disable repeated signup/reset during cooldown');
+    assert.ok(authModalSrc.includes('Resend verification email'), 'AuthModal must expose cooldown-guarded verification resend');
+  }
+  console.log('✓ 5. Supabase Auth email rate-limit, cooldown locking, and duplicate-signup UX invariants verified.');
 
   console.log('ALL AUTHENTICATION SESSION & MT5 REGISTRATION TESTS PASSED!');
 }
