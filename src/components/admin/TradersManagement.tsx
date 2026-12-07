@@ -267,7 +267,7 @@ export const TradersManagement: React.FC<TradersManagementProps> = ({
                               <AdminStatusText status={childAccount.isStale ? 'stale' : childAccount.connectionStatus} />
                             </div>
                             <p className="text-[11px] text-slate-500 font-sans tabular-nums">
-                              {childAccount.broker} · Eq: ${(childAccount.verifiedEquity ?? childAccount.equity).toLocaleString()}
+                              {childAccount.broker} · Eq: {(childAccount.verifiedEquity ?? childAccount.equity) != null ? `$${(childAccount.verifiedEquity ?? childAccount.equity)!.toLocaleString()}` : 'Pending EA'}
                             </p>
                           </div>
                         ) : (
@@ -427,8 +427,8 @@ export const TradersManagement: React.FC<TradersManagementProps> = ({
                   <div className="grid grid-cols-2 gap-2 font-mono text-[11px] text-slate-600">
                     <div>Account: <strong className="text-slate-900">#{childAccount.accountNumber}</strong></div>
                     <div>Broker: <strong className="text-slate-900">{childAccount.broker}</strong></div>
-                    <div>Balance: <strong className="text-slate-900 tabular-nums">${(childAccount.verifiedBalance ?? childAccount.balance).toLocaleString()}</strong></div>
-                    <div>Equity: <strong className="text-emerald-700 tabular-nums">${(childAccount.verifiedEquity ?? childAccount.equity).toLocaleString()}</strong></div>
+                    <div>Balance: <strong className="text-slate-900 tabular-nums">{(childAccount.verifiedBalance ?? childAccount.balance) != null ? `$${(childAccount.verifiedBalance ?? childAccount.balance)!.toLocaleString()}` : 'Pending EA'}</strong></div>
+                    <div>Equity: <strong className="text-emerald-700 tabular-nums">{(childAccount.verifiedEquity ?? childAccount.equity) != null ? `$${(childAccount.verifiedEquity ?? childAccount.equity)!.toLocaleString()}` : 'Pending EA'}</strong></div>
                     <div>Connection: <AdminStatusText status={childAccount.isStale ? 'stale' : childAccount.connectionStatus} /></div>
                     <div>Heartbeat: <strong className="text-slate-900">{formatHeartbeatAge(childAccount.lastHeartbeat)}</strong></div>
                   </div>

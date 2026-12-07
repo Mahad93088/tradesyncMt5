@@ -541,8 +541,8 @@ async function runTests() {
     assert.strictEqual(zeroSelfJson.account.balance, 0);
     assert.strictEqual(zeroSelfJson.account.equity, 0);
 
-    // 5b. Registration rejects missing, null, empty, NaN, negative balances/equity
-    for (const badBal of [undefined, null, '', '   ', 'abc', -1, -100, false]) {
+    // 5b. Registration rejects explicitly passed null, empty, NaN, negative balances/equity
+    for (const badBal of [null, '', '   ', 'abc', -1, -100, false]) {
       const payload: Record<string, any> = {
         accountRole: 'child',
         userId: traderDemoId,
@@ -550,8 +550,8 @@ async function runTests() {
         brokerServer: 'XMGlobal-MT5 7',
         accountNumber: '770101',
         accountType: 'demo',
+        balance: badBal,
       };
-      if (badBal !== undefined) payload.balance = badBal;
 
       const badAdminRes = await fetch(`${srv.baseUrl}/api/v1/admin/accounts/register`, {
         method: 'POST',
@@ -569,6 +569,62 @@ async function runTests() {
       assert.strictEqual(badBridgeRes.status, 400, `Bridge register must reject balance=${String(badBal)}`);
       assert.strictEqual((await badBridgeRes.json() as any).code, 'INVALID_BALANCE');
     }
+
+    // 5b-bis. Omitting balance, currency, and leverage succeeds without fake hardcoded defaults, and EA heartbeat populates verified values
+    const omittedAdminReg = await fetch(`${srv.baseUrl}/api/v1/admin/accounts/register`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-admin', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        accountRole: 'child',
+        userId: traderDemoId,
+        brokerName: 'XM Global',
+        brokerServer: 'XMGlobal-MT5 7',
+        accountNumber: '770198',
+        accountType: 'demo',
+      }),
+    });
+    assert.strictEqual(omittedAdminReg.status, 200);
+    const omittedAdminJson: any = await omittedAdminReg.json();
+    assert.strictEqual(omittedAdminJson.account.balance, null);
+    assert.strictEqual(omittedAdminJson.account.currency, null);
+    assert.strictEqual(omittedAdminJson.account.leverage, null);
+
+    const omittedSelfReg = await fetch(`${srv.baseUrl}/api/v1/bridge/accounts/register`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-trader-demo', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        accountRole: 'child',
+        brokerName: 'XM Global',
+        brokerServer: 'XMGlobal-MT5 7',
+        accountNumber: '770199',
+        accountType: 'demo',
+      }),
+    });
+    assert.strictEqual(omittedSelfReg.status, 200);
+    const omittedSelfJson: any = await omittedSelfReg.json();
+    assert.strictEqual(omittedSelfJson.account.balance, null);
+    assert.strictEqual(omittedSelfJson.account.currency, null);
+    assert.strictEqual(omittedSelfJson.account.leverage, null);
+
+    const hbVerifyRes = await fetch(`${srv.baseUrl}/api/v1/bridge/heartbeat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Terminal-Token': omittedSelfJson.terminalToken,
+      },
+      body: JSON.stringify({
+        tradeMode: 'demo',
+        balance: 420.5,
+        equity: 425.0,
+        currency: 'EUR',
+        leverage: 200,
+      }),
+    });
+    assert.strictEqual(hbVerifyRes.status, 200);
+    const syncedAcc = state.mt5_accounts.find((a) => a.account_number === '770199');
+    assert.strictEqual(syncedAcc?.verified_balance, 420.5);
+    assert.strictEqual(syncedAcc?.currency, 'EUR');
+    assert.strictEqual(syncedAcc?.leverage, 200);
 
     const negEquityRes = await fetch(`${srv.baseUrl}/api/v1/bridge/accounts/register`, {
       method: 'POST',

@@ -222,31 +222,35 @@ export const AccountDetailsModal: React.FC<AccountDetailsModalProps> = ({
                 <div className="rounded-lg bg-slate-900 border border-slate-800 p-2.5">
                   <span className="text-[10px] text-slate-400 uppercase font-mono">Balance</span>
                   <div className="text-base font-bold font-mono text-white mt-0.5">
-                    ${account.balance.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                    {account.balance != null
+                      ? `$${account.balance.toLocaleString('en-US', { minimumFractionDigits: 2 })}`
+                      : 'Pending EA'}
                   </div>
-                  <span className="text-[10px] text-slate-500 font-mono">{account.currency}</span>
+                  <span className="text-[10px] text-slate-500 font-mono">{account.currency || 'Pending EA'}</span>
                 </div>
                 <div className="rounded-lg bg-slate-900 border border-slate-800 p-2.5">
                   <span className="text-[10px] text-slate-400 uppercase font-mono">Equity</span>
                   <div className="text-base font-bold font-mono text-emerald-400 mt-0.5">
-                    ${account.equity.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                    {account.equity != null
+                      ? `$${account.equity.toLocaleString('en-US', { minimumFractionDigits: 2 })}`
+                      : 'Pending EA'}
                   </div>
-                  <span className="text-[10px] text-slate-500 font-mono">{account.currency}</span>
+                  <span className="text-[10px] text-slate-500 font-mono">{account.currency || 'Pending EA'}</span>
                 </div>
               </div>
 
               <div className="grid grid-cols-3 gap-2 pt-1 text-xs font-mono border-t border-slate-800/80 text-slate-300">
                 <div>
                   <span className="text-[10px] text-slate-500">Margin:</span>
-                  <div>${account.margin.toFixed(2)}</div>
+                  <div>{account.margin != null ? `$${account.margin.toFixed(2)}` : '—'}</div>
                 </div>
                 <div>
                   <span className="text-[10px] text-slate-500">Free Margin:</span>
-                  <div>${account.freeMargin.toFixed(2)}</div>
+                  <div>{account.freeMargin != null ? `$${account.freeMargin.toFixed(2)}` : '—'}</div>
                 </div>
                 <div>
                   <span className="text-[10px] text-slate-500">Leverage:</span>
-                  <div>1:{account.leverage}</div>
+                  <div>{account.leverage ? `1:${account.leverage}` : 'Pending EA'}</div>
                 </div>
               </div>
             </div>

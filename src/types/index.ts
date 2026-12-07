@@ -34,12 +34,12 @@ export interface MT5Account {
   broker: string;
   server: string;
   accountType: MT5AccountType;
-  balance: number;
-  equity: number;
-  margin: number;
-  freeMargin: number;
-  currency: string;
-  leverage: number;
+  balance: number | null;
+  equity: number | null;
+  margin: number | null;
+  freeMargin: number | null;
+  currency: string | null;
+  leverage: number | null;
   connectionStatus: ConnectionStatus;
   pingMs: number;
   lastHeartbeat: string;

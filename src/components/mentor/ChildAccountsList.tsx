@@ -676,13 +676,13 @@ export const ChildAccountsList: React.FC = () => {
                         {childAccount.verifiedBalance !== undefined ? 'Verified Bal / Eq' : 'Balance / Equity'}
                       </span>
                       <p className="font-mono font-semibold text-emerald-400">
-                        ${(childAccount.verifiedBalance ?? childAccount.balance).toLocaleString()} / ${(childAccount.verifiedEquity ?? childAccount.equity).toLocaleString()} {childAccount.currency}
+                        ${(childAccount.verifiedBalance ?? childAccount.balance ?? 0).toLocaleString()} / ${(childAccount.verifiedEquity ?? childAccount.equity ?? 0).toLocaleString()}{childAccount.currency ? ` ${childAccount.currency}` : ''}
                       </p>
                     </div>
                     <div>
                       <span className="text-[10px] text-slate-500 uppercase font-mono">Free Margin</span>
                       <p className="font-mono font-semibold text-slate-200">
-                        ${childAccount.freeMargin.toLocaleString()}
+                        ${(childAccount.freeMargin ?? 0).toLocaleString()}
                       </p>
                     </div>
                   </div>

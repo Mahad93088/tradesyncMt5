@@ -256,6 +256,36 @@ function runTests() {
   }
   console.log('[PASS] 9. Customer-facing UI removes Demo Simulator controls, sandbox entrypoints, and simulator labels.');
 
+  // 10. Account creation modals remove Balance, Currency, and Leverage inputs and hardcoded defaults
+  const regModalSrc = readSrc('src/components/admin/RegisterMT5AccountModal.tsx');
+  const demoModalSrc = readSrc('src/components/admin/CreateDemoAccountModal.tsx');
+  for (const bannedInputToken of [
+    'parseStrictNonNegativeBalance',
+    'setBalance',
+    'setCurrency',
+    'setLeverage',
+    'Financial Details (Balance, Currency, Leverage)',
+    '>Balance<',
+    '>Currency<',
+    '>Leverage<',
+    '>Simulated Balance<',
+    '>Demo Leverage<',
+  ]) {
+    assert.strictEqual(
+      regModalSrc.includes(bannedInputToken),
+      false,
+      `RegisterMT5AccountModal.tsx must not contain "${bannedInputToken}"`
+    );
+    assert.strictEqual(
+      demoModalSrc.includes(bannedInputToken),
+      false,
+      `CreateDemoAccountModal.tsx must not contain "${bannedInputToken}"`
+    );
+  }
+  assert.strictEqual(lotModal.includes('?? 10000'), false, 'LotSettingsModal must not hardcode fallback equity 10000');
+  assert.strictEqual(lotModal.includes('|| 500'), false, 'LotSettingsModal must not hardcode fallback leverage 500');
+  console.log('[PASS] 10. Account creation modals omit Balance, Currency, and Leverage inputs without fake defaults.');
+
   console.log('\nALL FRONTEND CLIENT REQUIREMENTS TESTS PASSED.');
 }
 

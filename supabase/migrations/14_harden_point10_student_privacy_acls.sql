@@ -23,6 +23,12 @@
 --      all four tables after table-level REVOKE ALL.
 --   5. Triggers PostgREST schema & privilege cache reload.
 --
+-- Realtime Impact Note:
+--   Authenticated Postgres Changes (postgres_changes) subscriptions on
+--   public.trades, public.trade_mappings, and public.mentor_assignments may
+--   stop delivering events after their SELECT privileges are revoked. The
+--   existing 10-second polling fallback in AppContext.tsx remains intact.
+--
 -- Transactional and idempotent. Does NOT weaken RLS or modify account types.
 -- ==============================================================================
 
@@ -45,14 +51,16 @@ ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 -- authenticated would otherwise cause cross-table RLS subqueries in
 -- public.trade_feedback and public.profiles to fail with SQLSTATE 42501
 -- ("permission denied for table ...").
--- These helpers return strictly BOOLEAN values and expose zero columns/rows.
+-- These helpers return strictly BOOLEAN values, bind search_path to
+-- pg_catalog, pg_temp with fully schema-qualified references, and expose
+-- zero table columns or rows.
 
 CREATE OR REPLACE FUNCTION public.is_trade_owner(p_trade_id UUID)
 RETURNS BOOLEAN
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
-SET search_path = pg_catalog, public, auth
+SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
     v_uid UUID := auth.uid();
@@ -75,7 +83,7 @@ RETURNS BOOLEAN
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
-SET search_path = pg_catalog, public, auth
+SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
     v_uid UUID := auth.uid();
@@ -99,7 +107,7 @@ RETURNS BOOLEAN
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
-SET search_path = pg_catalog, public, auth
+SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
     v_uid UUID := auth.uid();

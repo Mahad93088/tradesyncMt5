@@ -624,7 +624,7 @@ export const MentorsManagement: React.FC<MentorsManagementProps> = ({
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px] text-slate-600">
                     <div>Account: <strong className="text-slate-900">#{parentAccount.accountNumber}</strong></div>
                     <div>Broker: <strong className="text-slate-900">{parentAccount.broker}</strong></div>
-                    <div>Equity: <strong className="text-emerald-700">${(parentAccount.verifiedEquity ?? parentAccount.equity).toLocaleString()}</strong></div>
+                    <div>Equity: <strong className="text-emerald-700">{(parentAccount.verifiedEquity ?? parentAccount.equity) != null ? `$${(parentAccount.verifiedEquity ?? parentAccount.equity)!.toLocaleString()}` : 'Pending EA'}</strong></div>
                     <div>Status: <AdminStatusText status={parentAccount.isStale ? 'stale' : parentAccount.connectionStatus} /></div>
                   </div>
                 ) : (

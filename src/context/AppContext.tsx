@@ -175,7 +175,11 @@ interface AppContextType {
 
   // MT5 Actions
   connectMT5Account: (
-    accountData: Omit<MT5Account, 'id' | 'lastHeartbeat' | 'pingMs' | 'connectionStatus'>
+    accountData: Omit<
+      MT5Account,
+      'id' | 'lastHeartbeat' | 'pingMs' | 'connectionStatus' | 'balance' | 'equity' | 'margin' | 'freeMargin' | 'currency' | 'leverage'
+    > &
+      Partial<Pick<MT5Account, 'balance' | 'equity' | 'margin' | 'freeMargin' | 'currency' | 'leverage'>>
   ) => Promise<{ success: boolean; message?: string }>;
   disconnectMT5Account: (accountId: string) => Promise<{ success: boolean; message?: string }>;
   reconnectMT5Account: (accountId: string) => Promise<{ success: boolean; message?: string }>;
@@ -533,7 +537,8 @@ export function createDemoSimulationActions(deps: DemoSimulationDeps) {
         } else if (settings.customType === 'multiplier') {
           childLots = Number((lots * settings.multiplier).toFixed(2));
         } else if (settings.customType === 'risk_percent') {
-          childLots = Number(((childAccount.equity * (settings.riskPercent / 100)) / 500).toFixed(2));
+          const effectiveEquity = childAccount.verifiedEquity ?? childAccount.equity ?? 0;
+          childLots = Number(((effectiveEquity * (settings.riskPercent / 100)) / 500).toFixed(2));
         }
       }
 
@@ -2400,7 +2405,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // MT5 Actions
   const connectMT5Account = async (
-    accountData: Omit<MT5Account, 'id' | 'lastHeartbeat' | 'pingMs' | 'connectionStatus'>
+    accountData: Omit<
+      MT5Account,
+      'id' | 'lastHeartbeat' | 'pingMs' | 'connectionStatus' | 'balance' | 'equity' | 'margin' | 'freeMargin' | 'currency' | 'leverage'
+    > &
+      Partial<Pick<MT5Account, 'balance' | 'equity' | 'margin' | 'freeMargin' | 'currency' | 'leverage'>>
   ): Promise<{ success: boolean; message?: string }> => {
     if (accountData.accountType && accountData.accountType !== 'demo') {
       return {
@@ -2419,10 +2428,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           brokerServer: accountData.server,
           accountNumber: accountData.accountNumber,
           accountType: 'demo',
-          balance: accountData.balance,
-          equity: accountData.equity,
-          currency: accountData.currency,
-          leverage: accountData.leverage,
+          ...(accountData.balance != null ? { balance: accountData.balance } : {}),
+          ...(accountData.equity != null ? { equity: accountData.equity } : {}),
+          ...(accountData.currency ? { currency: accountData.currency } : {}),
+          ...(accountData.leverage != null ? { leverage: accountData.leverage } : {}),
           userId: currentUser?.id,
           isCloudMode: true,
           useSelfServiceEndpoint: currentUser?.role !== 'admin',
@@ -2450,6 +2459,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const newAccount: MT5Account = {
       ...accountData,
+      balance: accountData.balance ?? null,
+      equity: accountData.equity ?? null,
+      margin: accountData.margin ?? null,
+      freeMargin: accountData.freeMargin ?? null,
+      currency: accountData.currency ?? null,
+      leverage: accountData.leverage ?? null,
       accountType: 'demo',
       id: `mt5_${Date.now()}`,
       connectionStatus: 'connected',

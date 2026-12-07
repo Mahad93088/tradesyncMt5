@@ -317,10 +317,10 @@ export const MentorDashboard: React.FC<MentorDashboardProps> = ({
         />
         <StatsCard
           title="Master MT5 Equity"
-          value={parentAccount ? `$${parentAccount.equity.toLocaleString()}` : '$0.00'}
+          value={parentAccount?.equity != null ? `$${parentAccount.equity.toLocaleString()}` : '$0.00'}
           subtitle={
             parentAccount
-              ? `Balance: $${parentAccount.balance.toLocaleString()} • 1:${parentAccount.leverage}`
+              ? `Balance: ${parentAccount.balance != null ? `$${parentAccount.balance.toLocaleString()}` : 'Pending EA'}${parentAccount.leverage ? ` • 1:${parentAccount.leverage}` : ''}`
               : 'No terminal connected'
           }
           icon={Activity}
@@ -472,16 +472,21 @@ export const MentorDashboard: React.FC<MentorDashboardProps> = ({
                 </div>
                 <div>
                   <span className="text-[10px] text-slate-500 uppercase font-sans">Balance / Equity</span>
-                  <p className="font-bold text-white text-sm">${parentAccount.balance.toLocaleString()}</p>
+                  <p className="font-bold text-white text-sm">
+                    {parentAccount.balance != null ? `$${parentAccount.balance.toLocaleString()}` : 'Pending EA'}
+                  </p>
                   <span className="text-[10px] text-cyan-300 font-sans">
-                    Eq: ${parentAccount.equity.toLocaleString()}
+                    Eq: {parentAccount.equity != null ? `$${parentAccount.equity.toLocaleString()}` : '—'}
                   </span>
                 </div>
                 <div>
                   <span className="text-[10px] text-slate-500 uppercase font-sans">Free Margin</span>
-                  <p className="font-bold text-emerald-400 text-sm">${parentAccount.freeMargin.toLocaleString()}</p>
+                  <p className="font-bold text-emerald-400 text-sm">
+                    {parentAccount.freeMargin != null ? `$${parentAccount.freeMargin.toLocaleString()}` : '—'}
+                  </p>
                   <span className="text-[10px] text-slate-400 font-sans">
-                    Margin: ${parentAccount.margin.toLocaleString()} • 1:{parentAccount.leverage}
+                    Margin: ${(parentAccount.margin ?? 0).toLocaleString()}
+                    {parentAccount.leverage ? ` • 1:${parentAccount.leverage}` : ''}
                   </span>
                 </div>
               </div>

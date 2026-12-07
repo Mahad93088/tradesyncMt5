@@ -92,12 +92,12 @@ export interface ParentAccountItem {
   brokerServer: string;
   accountRole: 'parent';
   accountType: MT5AccountType;
-  balance: number;
-  equity: number;
-  margin: number;
-  freeMargin: number;
-  currency: string;
-  leverage: number;
+  balance: number | null;
+  equity: number | null;
+  margin: number | null;
+  freeMargin: number | null;
+  currency: string | null;
+  leverage: number | null;
   connectionStatus: 'connected' | 'disconnected' | 'connecting' | 'error';
   pingMs: number;
   autoTradingEnabled: boolean;
@@ -127,12 +127,12 @@ export interface ChildAccountItem {
   brokerServer: string;
   accountRole: 'child';
   accountType: MT5AccountType;
-  balance: number;
-  equity: number;
-  margin: number;
-  freeMargin: number;
-  currency: string;
-  leverage: number;
+  balance: number | null;
+  equity: number | null;
+  margin: number | null;
+  freeMargin: number | null;
+  currency: string | null;
+  leverage: number | null;
   connectionStatus: 'connected' | 'disconnected' | 'connecting' | 'error';
   pingMs: number;
   autoTradingEnabled: boolean;
@@ -510,12 +510,12 @@ export const mt5AdminService = {
             brokerServer: acc.broker_server,
             accountRole: 'parent',
             accountType: normalizedType,
-            balance: Number(acc.balance) || 0,
-            equity: Number(acc.equity) || 0,
-            margin: Number(acc.margin) || 0,
-            freeMargin: Number(acc.free_margin) || 0,
-            currency: acc.currency || 'USD',
-            leverage: acc.leverage || 100,
+            balance: acc.balance != null ? Number(acc.balance) : null,
+            equity: acc.equity != null ? Number(acc.equity) : null,
+            margin: acc.margin != null ? Number(acc.margin) : null,
+            freeMargin: acc.free_margin != null ? Number(acc.free_margin) : null,
+            currency: acc.currency ? String(acc.currency) : null,
+            leverage: acc.leverage != null && Number(acc.leverage) > 0 ? Number(acc.leverage) : null,
             connectionStatus: acc.connection_status,
             pingMs: acc.ping_ms || 0,
             autoTradingEnabled: acc.auto_trading_enabled ?? true,
@@ -735,12 +735,12 @@ export const mt5AdminService = {
             brokerServer: acc.broker_server,
             accountRole: 'child',
             accountType: normalizedType,
-            balance: Number(acc.balance) || 0,
-            equity: Number(acc.equity) || 0,
-            margin: Number(acc.margin) || 0,
-            freeMargin: Number(acc.free_margin) || 0,
-            currency: acc.currency || 'USD',
-            leverage: acc.leverage || 100,
+            balance: acc.balance != null ? Number(acc.balance) : null,
+            equity: acc.equity != null ? Number(acc.equity) : null,
+            margin: acc.margin != null ? Number(acc.margin) : null,
+            freeMargin: acc.free_margin != null ? Number(acc.free_margin) : null,
+            currency: acc.currency ? String(acc.currency) : null,
+            leverage: acc.leverage != null && Number(acc.leverage) > 0 ? Number(acc.leverage) : null,
             connectionStatus: acc.connection_status,
             pingMs: acc.ping_ms || 0,
             autoTradingEnabled: acc.auto_trading_enabled ?? true,
@@ -976,14 +976,17 @@ export const mt5AdminService = {
     }
 
     try {
-      const balValidation = parseStrictNonNegativeBalance(params.balance, 'Balance');
-      if (!balValidation.valid || balValidation.value === undefined) {
-        return {
-          success: false,
-          error: balValidation.error || 'Balance is required and must be a non-negative number (0 or greater).',
-        };
+      let parsedBalance: number | null = null;
+      if (params.balance !== undefined) {
+        const balValidation = parseStrictNonNegativeBalance(params.balance, 'Balance');
+        if (!balValidation.valid || balValidation.value === undefined) {
+          return {
+            success: false,
+            error: balValidation.error || 'Balance must be a non-negative number (0 or greater).',
+          };
+        }
+        parsedBalance = balValidation.value;
       }
-      const parsedBalance = balValidation.value;
 
       const generatedAccNumber =
         params.accountNumber?.trim() ||
@@ -1004,10 +1007,10 @@ export const mt5AdminService = {
         accountType: 'demo',
         balance: parsedBalance,
         equity: parsedBalance,
-        margin: 0,
+        margin: parsedBalance !== null ? 0 : null,
         freeMargin: parsedBalance,
-        currency: params.currency || 'USD',
-        leverage: params.leverage || 100,
+        currency: params.currency ? String(params.currency).trim().toUpperCase() : null,
+        leverage: params.leverage !== undefined && Number(params.leverage) > 0 ? Number(params.leverage) : null,
         connectionStatus: 'disconnected',
         pingMs: 14,
         lastHeartbeat: new Date().toISOString(),
@@ -1106,17 +1109,20 @@ export const mt5AdminService = {
         };
       }
 
-      const balValidation = parseStrictNonNegativeBalance(params.balance, 'Balance');
-      if (!balValidation.valid || balValidation.value === undefined) {
-        return {
-          success: false,
-          code: 'INVALID_BALANCE',
-          error: balValidation.error || 'Balance is required and must be a non-negative number (0 or greater).',
-        };
+      let parsedBalance: number | undefined;
+      if (params.balance !== undefined) {
+        const balValidation = parseStrictNonNegativeBalance(params.balance, 'Balance');
+        if (!balValidation.valid || balValidation.value === undefined) {
+          return {
+            success: false,
+            code: 'INVALID_BALANCE',
+            error: balValidation.error || 'Balance must be a non-negative number (0 or greater).',
+          };
+        }
+        parsedBalance = balValidation.value;
       }
-      const parsedBalance = balValidation.value;
 
-      let parsedEquity = parsedBalance;
+      let parsedEquity: number | undefined = parsedBalance;
       if (params.equity !== undefined) {
         const eqValidation = parseStrictNonNegativeBalance(params.equity, 'Equity');
         if (!eqValidation.valid || eqValidation.value === undefined) {
@@ -1128,6 +1134,15 @@ export const mt5AdminService = {
         }
         parsedEquity = eqValidation.value;
       }
+
+      const normalizedCurrency =
+        params.currency !== undefined && String(params.currency).trim() !== ''
+          ? String(params.currency).trim().toUpperCase()
+          : undefined;
+      const parsedLeverage =
+        params.leverage !== undefined && Number.isFinite(Number(params.leverage)) && Number(params.leverage) > 0
+          ? Math.round(Number(params.leverage))
+          : undefined;
 
       // Explicit Local Demo Mode sandbox registration (no Supabase session required)
       if (params.isCloudMode === false) {
@@ -1146,12 +1161,12 @@ export const mt5AdminService = {
           symbolVerified: false,
           server: cleanServer,
           accountType: 'demo',
-          balance: parsedBalance,
-          equity: parsedEquity,
-          margin: 0,
-          freeMargin: parsedBalance,
-          currency: params.currency || 'USD',
-          leverage: Number(params.leverage) || 100,
+          balance: parsedBalance ?? null,
+          equity: parsedEquity ?? null,
+          margin: parsedBalance !== undefined ? 0 : null,
+          freeMargin: parsedBalance ?? null,
+          currency: normalizedCurrency ?? null,
+          leverage: parsedLeverage ?? null,
           connectionStatus: 'disconnected',
           pingMs: 0,
           lastHeartbeat: new Date().toISOString(),
@@ -1219,10 +1234,10 @@ export const mt5AdminService = {
           brokerServer: params.brokerServer.trim(),
           accountNumber: params.accountNumber.trim(),
           accountType: 'demo',
-          balance: parsedBalance,
-          equity: parsedEquity,
-          currency: params.currency || 'USD',
-          leverage: Number(params.leverage) || 100,
+          ...(parsedBalance !== undefined ? { balance: parsedBalance } : {}),
+          ...(parsedEquity !== undefined ? { equity: parsedEquity } : {}),
+          ...(normalizedCurrency !== undefined ? { currency: normalizedCurrency } : {}),
+          ...(parsedLeverage !== undefined ? { leverage: parsedLeverage } : {}),
           userId: params.userId,
           parentAccountId: params.parentAccountId,
           lotSettings: params.lotSettings,
@@ -1255,12 +1270,12 @@ export const mt5AdminService = {
         symbolVerified: Boolean(result.account.symbolVerified),
         server: result.account.brokerServer,
         accountType: result.account.accountType,
-        balance: result.account.balance,
-        equity: result.account.equity,
-        margin: 0,
-        freeMargin: result.account.balance ?? 0,
-        currency: result.account.currency,
-        leverage: result.account.leverage,
+        balance: result.account.balance ?? null,
+        equity: result.account.equity ?? null,
+        margin: result.account.margin ?? null,
+        freeMargin: result.account.freeMargin ?? result.account.balance ?? null,
+        currency: result.account.currency ?? null,
+        leverage: result.account.leverage ?? null,
         connectionStatus: 'disconnected', // Initial state is disconnected until EA connects
         pingMs: 15,
         lastHeartbeat: new Date().toISOString(),

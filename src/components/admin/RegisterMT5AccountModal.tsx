@@ -17,7 +17,7 @@ import {
   Link2
 } from 'lucide-react';
 import { mt5AdminService, ParentAccountItem } from '../../services/mt5AdminService';
-import { isSupportedDemoAccountType, parseStrictNonNegativeBalance } from '../../lib/accountValidation';
+import { isSupportedDemoAccountType } from '../../lib/accountValidation';
 import { useAuth } from '../../contexts/AuthContext';
 import { useApp } from '../../context/AppContext';
 import { MT5Account } from '../../types';
@@ -55,9 +55,6 @@ export const RegisterMT5AccountModal: React.FC<RegisterMT5AccountModalProps> = (
   );
   const [accountNumber, setAccountNumber] = useState<string>('');
   const [accountType, setAccountType] = useState<'demo'>('demo');
-  const [balance, setBalance] = useState<string | number>(lockedRole === 'parent' ? 50000 : 10000);
-  const [currency, setCurrency] = useState<string>('USD');
-  const [leverage, setLeverage] = useState<number>(100);
 
   // Verified profile owner selection (mentor for parent, trader for child) — admin only
   const [verifiedMentors, setVerifiedMentors] = useState<Array<{ id: string; fullName: string; email: string }>>([]);
@@ -134,7 +131,6 @@ export const RegisterMT5AccountModal: React.FC<RegisterMT5AccountModalProps> = (
     );
     setAccountNumber('');
     setAccountType('demo');
-    setBalance(lockedRole === 'parent' ? 50000 : 10000);
     setErrorMessage(null);
     setRegisteredResult(null);
     setCopiedToken(false);
@@ -173,7 +169,6 @@ export const RegisterMT5AccountModal: React.FC<RegisterMT5AccountModalProps> = (
   const handleRoleChange = (role: 'parent' | 'child') => {
     setAccountRole(role);
     setBrokerServer(role === 'parent' ? 'xmglobal_mt5 7' : 'xmglobal_mt5 2');
-    setBalance(role === 'parent' ? 50000 : 10000);
     const pool = role === 'parent' ? verifiedMentors : verifiedTraders;
     setSelectedOwnerId(pool[0]?.id || '');
   };
@@ -212,13 +207,6 @@ export const RegisterMT5AccountModal: React.FC<RegisterMT5AccountModalProps> = (
       }
     }
 
-    const balValidation = parseStrictNonNegativeBalance(balance, 'Balance');
-    if (!balValidation.valid || balValidation.value === undefined) {
-      setErrorMessage(balValidation.error || 'Balance is required and must be 0 or greater.');
-      return;
-    }
-    const parsedBalance = balValidation.value;
-
     setIsSubmitting(true);
 
     try {
@@ -231,10 +219,6 @@ export const RegisterMT5AccountModal: React.FC<RegisterMT5AccountModalProps> = (
         tradingSymbol: tradingSymbol.trim() || undefined,
         accountNumber: accountNumber.trim(),
         accountType: 'demo',
-        balance: parsedBalance,
-        equity: parsedBalance,
-        currency,
-        leverage: Number(leverage) || 100,
         userId: effectiveOwnerId,
         parentAccountId: isAdminCaller && accountRole === 'child' && parentAccountId ? parentAccountId : undefined,
         lotSettings:
@@ -708,45 +692,6 @@ export const RegisterMT5AccountModal: React.FC<RegisterMT5AccountModalProps> = (
                 <p className="text-[10px] text-slate-400">
                   Real-money live accounts are blocked platform-wide (ACCOUNT_TRADE_MODE_DEMO).
                 </p>
-              </div>
-            </div>
-
-            {/* Financial Details (Balance, Currency, Leverage) */}
-            <div className="grid grid-cols-3 gap-3">
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-slate-300">Balance</label>
-                <input
-                  type="number"
-                  step="any"
-                  value={balance}
-                  onChange={(e) => setBalance(e.target.value)}
-                  placeholder="e.g. 500000"
-                  className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white font-mono focus:border-cyan-500 focus:outline-none"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-slate-300">Currency</label>
-                <select
-                  value={currency}
-                  onChange={(e) => setCurrency(e.target.value)}
-                  className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:border-cyan-500 focus:outline-none"
-                >
-                  <option value="USD">USD</option>
-                  <option value="EUR">EUR</option>
-                  <option value="GBP">GBP</option>
-                </select>
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-slate-300">Leverage</label>
-                <select
-                  value={leverage}
-                  onChange={(e) => setLeverage(Number(e.target.value))}
-                  className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:border-cyan-500 focus:outline-none font-mono"
-                >
-                  <option value={100}>1:100</option>
-                  <option value={200}>1:200</option>
-                  <option value={500}>1:500</option>
-                </select>
               </div>
             </div>
 

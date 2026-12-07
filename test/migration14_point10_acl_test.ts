@@ -126,10 +126,10 @@ function runTests() {
     );
     assert.ok(
       new RegExp(
-        `CREATE OR REPLACE FUNCTION public\\.${fnName}\\([\\s\\S]*?RETURNS BOOLEAN[\\s\\S]*?SECURITY DEFINER[\\s\\S]*?SET search_path = pg_catalog, public, auth`,
+        `CREATE OR REPLACE FUNCTION public\\.${fnName}\\([\\s\\S]*?RETURNS BOOLEAN[\\s\\S]*?SECURITY DEFINER[\\s\\S]*?SET search_path = pg_catalog, pg_temp`,
         'm'
       ).test(sql),
-      `public.${fnName} must be RETURNS BOOLEAN SECURITY DEFINER with SET search_path = pg_catalog, public, auth`
+      `public.${fnName} must be RETURNS BOOLEAN SECURITY DEFINER with SET search_path = pg_catalog, pg_temp`
     );
     assert.ok(
       new RegExp(
@@ -151,6 +151,22 @@ function runTests() {
       `public.${fnName} must grant EXECUTE to authenticated, service_role, and postgres`
     );
   }
+
+  // Verify explicit schema qualification inside helper bodies (compatible with pg_catalog, pg_temp)
+  assert.ok(
+    /CREATE OR REPLACE FUNCTION public\.is_trade_owner\([\s\S]*?FROM public\.trades t/m.test(sql),
+    'public.is_trade_owner must reference schema-qualified public.trades'
+  );
+  assert.ok(
+    /CREATE OR REPLACE FUNCTION public\.is_mentor_of_trade_owner\([\s\S]*?FROM public\.trades t[\s\S]*?public\.is_mentor_of\(t\.user_id\)/m.test(
+      sql
+    ),
+    'public.is_mentor_of_trade_owner must reference schema-qualified public.trades and public.is_mentor_of()'
+  );
+  assert.ok(
+    /CREATE OR REPLACE FUNCTION public\.is_assigned_mentor\([\s\S]*?FROM public\.mentor_assignments ma/m.test(sql),
+    'public.is_assigned_mentor must reference schema-qualified public.mentor_assignments'
+  );
 
   // Exact Migration 01 authorization condition parity checks
   assert.ok(

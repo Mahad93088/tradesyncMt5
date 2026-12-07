@@ -437,10 +437,14 @@ export const ParentAccountsView: React.FC = () => {
                     {/* Balance / Equity */}
                     <td className="py-3 px-4 text-right font-mono">
                       <div className="font-bold text-slate-100">
-                        ${parent.balance.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                        {parent.balance != null
+                          ? `$${parent.balance.toLocaleString('en-US', { minimumFractionDigits: 2 })}`
+                          : 'Pending EA'}
                       </div>
                       <div className="text-[10px] text-emerald-400">
-                        Eq: ${parent.equity.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                        Eq: {parent.equity != null
+                          ? `$${parent.equity.toLocaleString('en-US', { minimumFractionDigits: 2 })}`
+                          : '—'}
                       </div>
                     </td>
 

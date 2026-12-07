@@ -418,8 +418,12 @@ export const MT5AccountsManagementView: React.FC<MT5AccountsManagementViewProps>
                       </td>
 
                       <td className="px-4 py-3.5 font-mono tabular-nums">
-                        <div className="text-slate-900 font-semibold">${item.balance.toLocaleString()}</div>
-                        <div className="text-[11px] text-emerald-700">Eq: ${item.equity.toLocaleString()}</div>
+                        <div className="text-slate-900 font-semibold">
+                          {item.balance != null ? `$${item.balance.toLocaleString()}` : 'Pending EA'}
+                        </div>
+                        <div className="text-[11px] text-emerald-700">
+                          Eq: {item.equity != null ? `$${item.equity.toLocaleString()}` : '—'}
+                        </div>
                       </td>
 
                       <td className="px-4 py-3.5 text-[11px]">

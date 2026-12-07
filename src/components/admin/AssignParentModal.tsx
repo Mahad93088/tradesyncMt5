@@ -1145,7 +1145,7 @@ export const AssignParentModal: React.FC<AssignParentModalProps> = ({
                     )}
                     {selectableParents.map((parent) => (
                       <option key={parent.id} value={parent.id}>
-                        {parent.mentorName} — MT5 #{parent.accountNumber} ({parent.brokerName}) [Demo | ${parent.balance.toLocaleString()}]
+                        {parent.mentorName} — MT5 #{parent.accountNumber} ({parent.brokerName}) [Demo | {parent.balance != null ? `$${parent.balance.toLocaleString()}` : 'Pending EA'}]
                       </option>
                     ))}
                   </>
@@ -1317,7 +1317,7 @@ export const AssignParentModal: React.FC<AssignParentModalProps> = ({
                     )}
                     {selectableChildren.map((child) => (
                       <option key={child.id} value={child.id}>
-                        {child.traderName} — MT5 #{child.accountNumber} ({child.brokerName}) [Demo | ${child.balance.toLocaleString()}]
+                        {child.traderName} — MT5 #{child.accountNumber} ({child.brokerName}) [Demo | {child.balance != null ? `$${child.balance.toLocaleString()}` : 'Pending EA'}]
                         {child.isAssigned ? ` [Linked to: ${child.assignedMentorName || 'Active'}]` : ' [Unassigned]'}
                       </option>
                     ))}

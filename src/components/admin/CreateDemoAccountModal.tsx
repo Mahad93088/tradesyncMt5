@@ -10,8 +10,7 @@ import {
   Plus,
   Info
 } from 'lucide-react';
-import { mt5AdminService, CreateDemoAccountParams } from '../../services/mt5AdminService';
-import { parseStrictNonNegativeBalance } from '../../lib/accountValidation';
+import { mt5AdminService } from '../../services/mt5AdminService';
 import { useAuth } from '../../contexts/AuthContext';
 import { useApp } from '../../context/AppContext';
 
@@ -38,9 +37,6 @@ export const CreateDemoAccountModal: React.FC<CreateDemoAccountModalProps> = ({
   );
   const [brokerName, setBrokerName] = useState<string>('TradeSync Sandbox Demo Broker');
   const [brokerServer, setBrokerServer] = useState<string>('TradeSync-DemoBridge-01');
-  const [balance, setBalance] = useState<string | number>(defaultRole === 'parent' ? 100000 : 10000);
-  const [leverage, setLeverage] = useState<number>(100);
-  const [currency, setCurrency] = useState<string>('USD');
 
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -50,7 +46,6 @@ export const CreateDemoAccountModal: React.FC<CreateDemoAccountModalProps> = ({
     if (isOpen) {
       setAccountRole(defaultRole);
       setAccountNumber(`DEMO-${defaultRole === 'parent' ? '700' : '900'}${Math.floor(100 + Math.random() * 900)}`);
-      setBalance(defaultRole === 'parent' ? 100000 : 10000);
       setOwnerName('');
       setErrorMessage(null);
     }
@@ -60,7 +55,6 @@ export const CreateDemoAccountModal: React.FC<CreateDemoAccountModalProps> = ({
   const handleRoleChange = (role: 'parent' | 'child') => {
     setAccountRole(role);
     setAccountNumber(`DEMO-${role === 'parent' ? '700' : '900'}${Math.floor(100 + Math.random() * 900)}`);
-    setBalance(role === 'parent' ? 100000 : 10000);
   };
 
   if (!isOpen) return null;
@@ -74,12 +68,6 @@ export const CreateDemoAccountModal: React.FC<CreateDemoAccountModalProps> = ({
       return;
     }
 
-    const balValidation = parseStrictNonNegativeBalance(balance, 'Simulated Balance');
-    if (!balValidation.valid || balValidation.value === undefined) {
-      setErrorMessage(balValidation.error || 'Simulated balance is required and must be 0 or greater.');
-      return;
-    }
-
     setIsSubmitting(true);
 
     try {
@@ -88,9 +76,6 @@ export const CreateDemoAccountModal: React.FC<CreateDemoAccountModalProps> = ({
         accountNumber: accountNumber.trim(),
         brokerName: brokerName.trim() || 'TradeSync Sandbox Demo Broker',
         brokerServer: brokerServer.trim() || 'TradeSync-DemoBridge-01',
-        balance: balValidation.value,
-        currency,
-        leverage,
         userName: ownerName.trim() || (accountRole === 'parent' ? 'Demo Master Trader' : 'Demo Follower Trader'),
         isCloudMode,
       });
@@ -229,64 +214,16 @@ export const CreateDemoAccountModal: React.FC<CreateDemoAccountModalProps> = ({
             />
           </div>
 
-          {/* Account Number & Leverage Grid */}
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label className="text-xs font-semibold text-slate-300">MT5 Account Number</label>
-              <input
-                type="text"
-                value={accountNumber}
-                onChange={(e) => setAccountNumber(e.target.value)}
-                placeholder="DEMO-700101"
-                className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-cyan-500"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-xs font-semibold text-slate-300">Demo Leverage</label>
-              <select
-                value={leverage}
-                onChange={(e) => setLeverage(Number(e.target.value))}
-                className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500"
-              >
-                <option value={50}>1:50</option>
-                <option value={100}>1:100 (Standard)</option>
-                <option value={200}>1:200</option>
-                <option value={500}>1:500</option>
-              </select>
-            </div>
-          </div>
-
-          {/* Balance & Currency Grid */}
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label className="text-xs font-semibold text-slate-300">Simulated Balance</label>
-              <div className="relative">
-                <span className="absolute left-3 top-2 text-xs text-slate-500 font-mono">$</span>
-                <input
-                  type="number"
-                  step="any"
-                  min="0"
-                  required
-                  value={balance}
-                  onChange={(e) => setBalance(e.target.value)}
-                  className="w-full rounded-lg border border-slate-800 bg-slate-950 pl-7 pr-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-cyan-500"
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-xs font-semibold text-slate-300">Currency</label>
-              <select
-                value={currency}
-                onChange={(e) => setCurrency(e.target.value)}
-                className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500 font-mono"
-              >
-                <option value="USD">USD ($)</option>
-                <option value="EUR">EUR (€)</option>
-                <option value="GBP">GBP (£)</option>
-              </select>
-            </div>
+          {/* Account Number */}
+          <div className="space-y-1">
+            <label className="text-xs font-semibold text-slate-300">MT5 Account Number</label>
+            <input
+              type="text"
+              value={accountNumber}
+              onChange={(e) => setAccountNumber(e.target.value)}
+              placeholder="DEMO-700101"
+              className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-cyan-500"
+            />
           </div>
 
           {/* Broker Server Info */}

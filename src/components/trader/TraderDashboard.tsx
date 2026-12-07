@@ -513,10 +513,10 @@ export const TraderDashboard: React.FC<TraderDashboardProps> = ({
         />
         <StatsCard
           title="Free Margin"
-          value={childAccount ? `$${childAccount.freeMargin.toLocaleString()}` : '$0.00'}
+          value={childAccount?.freeMargin != null ? `$${childAccount.freeMargin.toLocaleString()}` : '$0.00'}
           subtitle={
             childAccount
-              ? `Margin: $${childAccount.margin.toLocaleString()} (1:${childAccount.leverage})`
+              ? `Margin: $${(childAccount.margin ?? 0).toLocaleString()}${childAccount.leverage ? ` (1:${childAccount.leverage})` : ' (Pending EA)'}`
               : 'No terminal bound'
           }
           icon={Shield}
@@ -644,16 +644,16 @@ export const TraderDashboard: React.FC<TraderDashboardProps> = ({
                     ${verifiedBalanceDisplay.toLocaleString()}
                   </p>
                   <span className="text-[10px] text-slate-400 font-sans">
-                    Margin: ${childAccount.margin.toLocaleString()}
+                    Margin: ${(childAccount.margin ?? 0).toLocaleString()}
                   </span>
                 </div>
                 <div>
                   <span className="text-[10px] text-slate-500 uppercase font-sans">Free Margin</span>
                   <p className="font-bold text-emerald-400 text-sm">
-                    ${childAccount.freeMargin.toLocaleString()}
+                    ${(childAccount.freeMargin ?? 0).toLocaleString()}
                   </p>
                   <span className="text-[10px] text-slate-400 font-sans">
-                    Leverage 1:{childAccount.leverage}
+                    {childAccount.leverage ? `Leverage 1:${childAccount.leverage}` : 'Leverage pending EA sync'}
                   </span>
                 </div>
               </div>

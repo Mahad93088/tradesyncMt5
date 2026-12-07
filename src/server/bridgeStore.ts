@@ -47,6 +47,8 @@ export interface TerminalHeartbeatTelemetry {
   freeMargin?: number;
   pingMs?: number;
   autoTradingEnabled?: boolean;
+  currency?: string;
+  leverage?: number;
   verifiedSymbolSpecs?: Record<string, VerifiedSymbolSpec>;
   symbolSpecsExplicitlyEmpty?: boolean;
 }
@@ -309,6 +311,12 @@ export class BridgeStore {
             }
             if (typeof telemetry.autoTradingEnabled === 'boolean') {
               telemetryFields.auto_trading_enabled = telemetry.autoTradingEnabled;
+            }
+            if (typeof telemetry.currency === 'string' && telemetry.currency.trim()) {
+              telemetryFields.currency = telemetry.currency.trim().toUpperCase();
+            }
+            if (typeof telemetry.leverage === 'number' && Number.isFinite(telemetry.leverage) && telemetry.leverage > 0) {
+              telemetryFields.leverage = Math.round(telemetry.leverage);
             }
             if (telemetry.symbolSpecsExplicitlyEmpty) {
               verifiedTelemetryFields.verified_symbol_specs = null;

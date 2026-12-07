@@ -220,7 +220,7 @@ export const AccountRelationshipsView: React.FC = () => {
                         <div className="font-mono text-[11px] text-slate-300">
                           <div>#{parentAccount.accountNumber} ({parentAccount.broker})</div>
                           <div className="text-[10px] text-slate-400">
-                            {parentAccount.server} • Eq: ${parentAccount.equity.toLocaleString()}
+                            {parentAccount.server} • Eq: {parentAccount.equity != null ? `$${parentAccount.equity.toLocaleString()}` : 'Pending EA'}
                           </div>
                         </div>
                       ) : (
@@ -256,7 +256,7 @@ export const AccountRelationshipsView: React.FC = () => {
                         <div className="font-mono text-[11px] text-slate-300">
                           <div>#{childAccount.accountNumber} ({childAccount.broker})</div>
                           <div className="text-[10px] text-slate-400">
-                            {childAccount.server} • Eq: ${childAccount.equity.toLocaleString()}
+                            {childAccount.server} • Eq: {childAccount.equity != null ? `$${childAccount.equity.toLocaleString()}` : 'Pending EA'}
                           </div>
                         </div>
                       ) : (

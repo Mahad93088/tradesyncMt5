@@ -2532,6 +2532,8 @@ export function createApiApp(deps?: ApiAppDependencies) {
     const marginParsed = parseFiniteNum(req.body?.margin);
     const freeMarginParsed = parseFiniteNum(req.body?.freeMargin ?? req.body?.free_margin);
     const pingParsed = parseFiniteNum(req.body?.pingMs ?? req.body?.ping_ms);
+    const leverageParsed = parseFiniteNum(req.body?.leverage);
+    const rawCurrency = req.body?.currency;
     const autoTradeRaw = req.body?.autoTradingEnabled ?? req.body?.auto_trading_enabled;
 
     if (balanceParsed.present && (!balanceParsed.valid || (balanceParsed.value ?? -1) < 0)) {
@@ -2609,6 +2611,12 @@ export function createApiApp(deps?: ApiAppDependencies) {
     if (marginParsed.valid && marginParsed.value !== undefined && marginParsed.value >= 0) telemetry.margin = marginParsed.value;
     if (freeMarginParsed.valid && freeMarginParsed.value !== undefined) telemetry.freeMargin = freeMarginParsed.value;
     if (pingParsed.valid && pingParsed.value !== undefined && pingParsed.value >= 0) telemetry.pingMs = Math.round(pingParsed.value);
+    if (leverageParsed.valid && leverageParsed.value !== undefined && leverageParsed.value > 0) {
+      telemetry.leverage = Math.round(leverageParsed.value);
+    }
+    if (typeof rawCurrency === 'string' && /^[A-Z0-9]{2,10}$/i.test(rawCurrency.trim())) {
+      telemetry.currency = rawCurrency.trim().toUpperCase();
+    }
     if (typeof autoTradeRaw === 'boolean') telemetry.autoTradingEnabled = autoTradeRaw;
 
     const auth = await authenticateTerminal(req, { touchDb: 'always', telemetry });
@@ -2834,8 +2842,8 @@ export function createApiApp(deps?: ApiAppDependencies) {
         accountType = 'demo',
         balance,
         equity,
-        currency = 'USD',
-        leverage = 100,
+        currency,
+        leverage,
         userId,
         parentAccountId,
         lotSettings,
@@ -2957,17 +2965,20 @@ export function createApiApp(deps?: ApiAppDependencies) {
         targetUserId = matchedProfiles[0].id;
       }
 
-      const balanceValidation = parseStrictNonNegativeBalance(balance, 'Balance');
-      if (!balanceValidation.valid || balanceValidation.value === undefined) {
-        return res.status(400).json({
-          success: false,
-          code: 'INVALID_BALANCE',
-          error: balanceValidation.error || 'Balance must be a valid non-negative number.',
-        });
+      let parsedBalance: number | undefined;
+      if (balance !== undefined) {
+        const balanceValidation = parseStrictNonNegativeBalance(balance, 'Balance');
+        if (!balanceValidation.valid || balanceValidation.value === undefined) {
+          return res.status(400).json({
+            success: false,
+            code: 'INVALID_BALANCE',
+            error: balanceValidation.error || 'Balance must be a valid non-negative number.',
+          });
+        }
+        parsedBalance = balanceValidation.value;
       }
-      const parsedBalance = balanceValidation.value;
 
-      let parsedEquity = parsedBalance;
+      let parsedEquity: number | undefined = parsedBalance;
       if (equity !== undefined) {
         const equityValidation = parseStrictNonNegativeBalance(equity, 'Equity');
         if (!equityValidation.valid || equityValidation.value === undefined) {
@@ -2979,6 +2990,19 @@ export function createApiApp(deps?: ApiAppDependencies) {
         }
         parsedEquity = equityValidation.value;
       }
+
+      const normalizedCurrency =
+        currency !== undefined && currency !== null && String(currency).trim() !== ''
+          ? String(currency).trim().toUpperCase()
+          : undefined;
+      const parsedLeverage =
+        leverage !== undefined &&
+        leverage !== null &&
+        String(leverage).trim() !== '' &&
+        Number.isFinite(Number(leverage)) &&
+        Number(leverage) > 0
+          ? Math.round(Number(leverage))
+          : undefined;
 
       let parsedLotConfig = parseAndValidateAssignmentLotFields(role === 'child' ? lotSettings : undefined, null, 'parent_lot', {
         tradingSymbol: tradingSymbol ? String(tradingSymbol).trim() : undefined,
@@ -3100,7 +3124,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
 
       const { data: existingAcc, error: existErr } = await dbClient
         .from('mt5_accounts')
-        .select('id, user_id')
+        .select('id, user_id, balance, equity, currency, leverage')
         .eq('account_number', cleanAccNumber)
         .eq('broker_server', cleanBrokerServer)
         .maybeSingle();
@@ -3170,12 +3194,10 @@ export function createApiApp(deps?: ApiAppDependencies) {
         broker_name: resolvedBrokerName,
         account_role: role,
         account_type: normalizedAccountType,
-        balance: parsedBalance,
-        equity: parsedEquity,
-        margin: 0,
-        free_margin: parsedBalance,
-        currency: currency || 'USD',
-        leverage: Number(leverage) || 100,
+        ...(parsedBalance !== undefined ? { balance: parsedBalance, free_margin: parsedBalance, margin: 0 } : {}),
+        ...(parsedEquity !== undefined ? { equity: parsedEquity } : {}),
+        ...(normalizedCurrency !== undefined ? { currency: normalizedCurrency } : {}),
+        ...(parsedLeverage !== undefined ? { leverage: parsedLeverage } : {}),
         connection_status: 'disconnected',
         is_investor_password: true,
         auto_trading_enabled: true,
@@ -3193,10 +3215,10 @@ export function createApiApp(deps?: ApiAppDependencies) {
           broker_name: resolvedBrokerName,
           account_role: role,
           account_type: normalizedAccountType,
-          balance: parsedBalance,
-          equity: parsedEquity,
-          currency: currency || 'USD',
-          leverage: Number(leverage) || 100,
+          ...(parsedBalance !== undefined ? { balance: parsedBalance } : {}),
+          ...(parsedEquity !== undefined ? { equity: parsedEquity } : {}),
+          ...(normalizedCurrency !== undefined ? { currency: normalizedCurrency } : {}),
+          ...(parsedLeverage !== undefined ? { leverage: parsedLeverage } : {}),
           connection_status: 'disconnected',
           terminal_token_hash: tokenHash,
           terminal_token_prefix: tokenPrefix,
@@ -3321,10 +3343,10 @@ export function createApiApp(deps?: ApiAppDependencies) {
           brokerServer: cleanBrokerServer,
           accountRole: role,
           accountType: normalizedAccountType,
-          balance: parsedBalance,
-          equity: parsedEquity,
-          currency,
-          leverage: Number(leverage) || 100,
+          balance: parsedBalance ?? existingAcc?.balance ?? null,
+          equity: parsedEquity ?? existingAcc?.equity ?? null,
+          currency: normalizedCurrency ?? existingAcc?.currency ?? null,
+          leverage: parsedLeverage ?? existingAcc?.leverage ?? null,
           connectionStatus: 'disconnected',
           isDurableDb: true,
           dbError: null,
@@ -3369,8 +3391,8 @@ export function createApiApp(deps?: ApiAppDependencies) {
         accountType = 'demo',
         balance,
         equity,
-        currency = 'USD',
-        leverage = 100,
+        currency,
+        leverage,
         userId,
         parentAccountId,
         lotSettings,
@@ -3478,17 +3500,20 @@ export function createApiApp(deps?: ApiAppDependencies) {
       const cleanBrokerServer = String(brokerServer).trim();
       const cleanBrokerName = String(brokerName || 'XM').trim();
 
-      const balanceValidation = parseStrictNonNegativeBalance(balance, 'Balance');
-      if (!balanceValidation.valid || balanceValidation.value === undefined) {
-        return res.status(400).json({
-          success: false,
-          code: 'INVALID_BALANCE',
-          error: balanceValidation.error || 'Balance must be a valid non-negative number.',
-        });
+      let parsedBalance: number | undefined;
+      if (balance !== undefined) {
+        const balanceValidation = parseStrictNonNegativeBalance(balance, 'Balance');
+        if (!balanceValidation.valid || balanceValidation.value === undefined) {
+          return res.status(400).json({
+            success: false,
+            code: 'INVALID_BALANCE',
+            error: balanceValidation.error || 'Balance must be a valid non-negative number.',
+          });
+        }
+        parsedBalance = balanceValidation.value;
       }
-      const parsedBalance = balanceValidation.value;
 
-      let parsedEquity = parsedBalance;
+      let parsedEquity: number | undefined = parsedBalance;
       if (equity !== undefined) {
         const equityValidation = parseStrictNonNegativeBalance(equity, 'Equity');
         if (!equityValidation.valid || equityValidation.value === undefined) {
@@ -3500,6 +3525,19 @@ export function createApiApp(deps?: ApiAppDependencies) {
         }
         parsedEquity = equityValidation.value;
       }
+
+      const normalizedCurrency =
+        currency !== undefined && currency !== null && String(currency).trim() !== ''
+          ? String(currency).trim().toUpperCase()
+          : undefined;
+      const parsedLeverage =
+        leverage !== undefined &&
+        leverage !== null &&
+        String(leverage).trim() !== '' &&
+        Number.isFinite(Number(leverage)) &&
+        Number(leverage) > 0
+          ? Math.round(Number(leverage))
+          : undefined;
 
       const parsedLotConfig = parseAndValidateAssignmentLotFields(
         role === 'child' ? lotSettings : undefined,
@@ -3580,7 +3618,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
 
       const { data: existingAcc, error: existErr } = await dbClient
         .from('mt5_accounts')
-        .select('id, user_id')
+        .select('id, user_id, balance, equity, currency, leverage')
         .eq('account_number', cleanAccNumber)
         .eq('broker_server', cleanBrokerServer)
         .maybeSingle();
@@ -3672,10 +3710,10 @@ export function createApiApp(deps?: ApiAppDependencies) {
           broker_name: resolvedBrokerName,
           account_role: role,
           account_type: normalizedAccountType,
-          balance: parsedBalance,
-          equity: parsedEquity,
-          currency: currency || 'USD',
-          leverage: Number(leverage) || 100,
+          ...(parsedBalance !== undefined ? { balance: parsedBalance } : {}),
+          ...(parsedEquity !== undefined ? { equity: parsedEquity } : {}),
+          ...(normalizedCurrency !== undefined ? { currency: normalizedCurrency } : {}),
+          ...(parsedLeverage !== undefined ? { leverage: parsedLeverage } : {}),
           connection_status: 'disconnected',
           terminal_token_hash: tokenHash,
           terminal_token_prefix: tokenPrefix,
@@ -3704,12 +3742,10 @@ export function createApiApp(deps?: ApiAppDependencies) {
           broker_name: resolvedBrokerName,
           account_role: role,
           account_type: normalizedAccountType,
-          balance: parsedBalance,
-          equity: parsedEquity,
-          margin: 0,
-          free_margin: parsedBalance,
-          currency: currency || 'USD',
-          leverage: Number(leverage) || 100,
+          ...(parsedBalance !== undefined ? { balance: parsedBalance, free_margin: parsedBalance, margin: 0 } : {}),
+          ...(parsedEquity !== undefined ? { equity: parsedEquity } : {}),
+          ...(normalizedCurrency !== undefined ? { currency: normalizedCurrency } : {}),
+          ...(parsedLeverage !== undefined ? { leverage: parsedLeverage } : {}),
           connection_status: 'disconnected',
           is_investor_password: true,
           auto_trading_enabled: true,
@@ -3807,10 +3843,10 @@ export function createApiApp(deps?: ApiAppDependencies) {
           brokerServer: cleanBrokerServer,
           accountRole: role,
           accountType: normalizedAccountType,
-          balance: parsedBalance,
-          equity: parsedEquity,
-          currency,
-          leverage: Number(leverage) || 100,
+          balance: parsedBalance ?? existingAcc?.balance ?? null,
+          equity: parsedEquity ?? existingAcc?.equity ?? null,
+          currency: normalizedCurrency ?? existingAcc?.currency ?? null,
+          leverage: parsedLeverage ?? existingAcc?.leverage ?? null,
           connectionStatus: 'disconnected',
           isDurableDb: true,
           dbError: null,

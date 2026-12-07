@@ -86,8 +86,8 @@ export const LotSettingsModal: React.FC<LotSettingsModalProps> = ({
   const brokerMaxLot = matchedSpecEntry?.[1]?.maxLot;
   const brokerLotStep = matchedSpecEntry?.[1]?.lotStep;
 
-  const currentEquity = childAccount?.verifiedEquity ?? childAccount?.equity ?? 10000;
-  const currentLeverage = childAccount?.leverage || 500;
+  const currentEquity = childAccount?.verifiedEquity ?? childAccount?.equity ?? null;
+  const currentLeverage = childAccount?.leverage && childAccount.leverage > 0 ? childAccount.leverage : null;
   const sampleLot =
     mode === 'parent_lot'
       ? 1.0
@@ -95,9 +95,18 @@ export const LotSettingsModal: React.FC<LotSettingsModalProps> = ({
       ? fixedLot
       : 1.0 * multiplier;
 
-  const estimatedRequiredMargin = (sampleLot * 100000) / currentLeverage;
+  const estimatedRequiredMargin =
+    currentLeverage !== null ? (sampleLot * 100000) / currentLeverage : null;
+  const availableMarginBasis =
+    childAccount?.freeMargin != null
+      ? childAccount.freeMargin
+      : currentEquity != null
+      ? currentEquity * 0.5
+      : null;
   const isMarginRiskHigh =
-    estimatedRequiredMargin > (childAccount?.freeMargin || currentEquity * 0.5) * 0.4;
+    estimatedRequiredMargin !== null &&
+    availableMarginBasis !== null &&
+    estimatedRequiredMargin > availableMarginBasis * 0.4;
 
   const validateBrokerLotConstraints = (): string | null => {
     if (mode === 'custom_lot' && customType === 'multiplier') {
@@ -329,7 +338,7 @@ export const LotSettingsModal: React.FC<LotSettingsModalProps> = ({
                 Verified Broker Volume Limits ({activeSpecSymbol})
               </span>
               <span className="font-mono text-emerald-400 font-semibold">
-                Free Margin: ${childAccount?.freeMargin.toLocaleString() || '0'}
+                Free Margin: {childAccount?.freeMargin != null ? `$${childAccount.freeMargin.toLocaleString()}` : 'Awaiting EA sync'}
               </span>
             </div>
             <div className="text-[11px] text-slate-400 space-y-1 font-mono">
@@ -342,8 +351,12 @@ export const LotSettingsModal: React.FC<LotSettingsModalProps> = ({
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="font-sans">Estimated Margin (1:{currentLeverage}):</span>
-                <span className="font-bold text-white">${estimatedRequiredMargin.toFixed(2)}</span>
+                <span className="font-sans">
+                  Estimated Margin{currentLeverage ? ` (1:${currentLeverage})` : ''}:
+                </span>
+                <span className="font-bold text-white">
+                  {estimatedRequiredMargin !== null ? `$${estimatedRequiredMargin.toFixed(2)}` : 'Awaiting EA telemetry'}
+                </span>
               </div>
               {isMarginRiskHigh && (
                 <div className="flex items-center gap-1.5 text-amber-400 font-sans font-medium pt-1">
