@@ -1,7 +1,7 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { Session, User as SupabaseUser } from '@supabase/supabase-js';
 import { supabase, isSupabaseConfigured, DbProfile } from '../lib/supabase';
-import { ensureValidSession } from '../lib/sessionManager';
+import { ensureValidSession, registerSessionBridge } from '../lib/sessionManager';
 import { User, UserRole } from '../types';
 
 interface AuthContextType {
@@ -19,7 +19,11 @@ interface AuthContextType {
   authError: string | null;
 
   // Auth Operations
-  signUp: (email: string, password: string, fullName: string) => Promise<{ success: boolean; error?: string }>;
+  signUp: (
+    email: string,
+    password: string,
+    fullName: string
+  ) => Promise<{ success: boolean; error?: string; requiresEmailConfirmation?: boolean }>;
   signIn: (email: string, password: string) => Promise<{ success: boolean; error?: string }>;
   signOut: () => Promise<void>;
   resetPassword: (email: string) => Promise<{ success: boolean; error?: string }>;
@@ -63,6 +67,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [authError, setAuthError] = useState<string | null>(null);
   const [demoSandboxActive, setDemoSandboxActive] = useState<boolean>(false);
 
+  // Synchronous refs so concurrent service calls always observe the latest session and startup state
+  const activeSessionRef = useRef<Session | null>(null);
+  const authVersionRef = useRef<number>(0);
+  const initPromiseRef = useRef<Promise<void>>(Promise.resolve());
+
+  const applySessionState = (nextSession: Session | null) => {
+    const validNext = nextSession?.access_token && nextSession?.user ? nextSession : null;
+    activeSessionRef.current = validNext;
+    setSession(validNext);
+    setSupabaseUser(validNext?.user ?? null);
+  };
+
   // Mode state: strictly Cloud Mode when configured
   const [isCloudMode, setIsCloudMode] = useState<boolean>(() => configured);
 
@@ -92,67 +108,140 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  // Listen to Supabase auth state changes
+  // Connect live AuthContext session & startup promise to sessionManager
   useEffect(() => {
     if (!configured) {
+      registerSessionBridge(null);
+      return;
+    }
+
+    registerSessionBridge({
+      waitForInit: () => initPromiseRef.current,
+      getActiveSession: () => activeSessionRef.current,
+      onSessionUpdated: (nextSession, reason) => {
+        authVersionRef.current += 1;
+        applySessionState(nextSession);
+        if (!nextSession && reason === 'invalidated') {
+          setProfile(null);
+        }
+      },
+    });
+
+    return () => {
+      registerSessionBridge(null);
+    };
+  }, [configured]);
+
+  // Listen to Supabase auth state changes & restore persisted session safely
+  useEffect(() => {
+    if (!configured) {
+      initPromiseRef.current = Promise.resolve();
       setIsLoading(false);
       setIsCloudMode(false);
       return;
     }
 
     let isMounted = true;
-
-    // Initial session retrieval
-    supabase.auth.getSession().then(async ({ data: { session: initialSession }, error }) => {
-      if (!isMounted) return;
-      if (error) {
-        console.warn('Supabase getSession notice:', error.message);
-      }
-      setSession(initialSession);
-      setSupabaseUser(initialSession?.user ?? null);
-
-      if (initialSession?.user) {
-        setIsCloudMode(true);
-        localStorage.setItem('tradesync_mode', 'cloud');
-        const userProfile = await fetchProfile(initialSession.user.id);
-        if (isMounted && userProfile) {
-          setProfile(userProfile);
-        }
-      }
-      if (isMounted) setIsLoading(false);
+    let initSettled = false;
+    let resolveInit: (() => void) | null = null;
+    initPromiseRef.current = new Promise<void>((resolve) => {
+      resolveInit = resolve;
     });
+
+    const settleInit = () => {
+      if (!initSettled) {
+        initSettled = true;
+        resolveInit?.();
+      }
+      if (isMounted) {
+        setIsLoading(false);
+      }
+    };
 
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange(async (event, newSession) => {
       if (!isMounted) return;
+      const versionAtEvent = ++authVersionRef.current;
+
       if (event === 'PASSWORD_RECOVERY') {
         setIsRecoveryMode(true);
       }
-      setSession(newSession);
-      setSupabaseUser(newSession?.user ?? null);
 
-      if (newSession?.user) {
+      if (newSession?.access_token && newSession?.user) {
+        applySessionState(newSession);
         setDemoSandboxActive(false);
-        localStorage.removeItem('tradesync_demo_sandbox_entered');
+        if (typeof localStorage !== 'undefined') {
+          localStorage.removeItem('tradesync_demo_sandbox_entered');
+          localStorage.setItem('tradesync_mode', 'cloud');
+        }
         setIsCloudMode(true);
-        localStorage.setItem('tradesync_mode', 'cloud');
         const userProfile = await fetchProfile(newSession.user.id);
-        if (isMounted && userProfile) {
+        if (isMounted && authVersionRef.current === versionAtEvent && userProfile) {
           setProfile(userProfile);
         }
-      } else if (event === 'SIGNED_OUT') {
+      } else {
+        applySessionState(null);
         setProfile(null);
-        setIsCloudMode(configured);
-        setDemoSandboxActive(false);
-        localStorage.removeItem('tradesync_demo_sandbox_entered');
-        localStorage.removeItem('tradesync_active_demo_user');
-        localStorage.removeItem('tradesync_mode');
+        if (event === 'SIGNED_OUT') {
+          setIsCloudMode(configured);
+          setDemoSandboxActive(false);
+          if (typeof localStorage !== 'undefined') {
+            localStorage.removeItem('tradesync_demo_sandbox_entered');
+            localStorage.removeItem('tradesync_active_demo_user');
+            localStorage.removeItem('tradesync_mode');
+          }
+        }
+      }
+
+      if (event === 'INITIAL_SESSION' || event === 'SIGNED_IN' || event === 'SIGNED_OUT') {
+        settleInit();
       }
     });
 
+    const startVersion = authVersionRef.current;
+    supabase.auth
+      .getSession()
+      .then(async ({ data: { session: initialSession }, error }) => {
+        if (!isMounted) return;
+        if (error) {
+          console.warn('Supabase getSession notice:', error.message);
+        }
+
+        // Ignore stale getSession result if signIn/onAuthStateChange already updated session state
+        if (authVersionRef.current !== startVersion) {
+          return;
+        }
+
+        if (initialSession?.access_token && initialSession?.user) {
+          applySessionState(initialSession);
+          setIsCloudMode(true);
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem('tradesync_mode', 'cloud');
+          }
+          const userProfile = await fetchProfile(initialSession.user.id);
+          if (isMounted && authVersionRef.current === startVersion && userProfile) {
+            setProfile(userProfile);
+          }
+        } else {
+          applySessionState(null);
+          setProfile(null);
+        }
+      })
+      .catch((err: any) => {
+        console.warn('Supabase getSession failed:', err?.message || err);
+        if (isMounted && authVersionRef.current === startVersion) {
+          applySessionState(null);
+          setProfile(null);
+        }
+      })
+      .finally(() => {
+        settleInit();
+      });
+
     return () => {
       isMounted = false;
+      settleInit();
       subscription.unsubscribe();
     };
   }, [configured]);
@@ -184,25 +273,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return { success: false, error: error.message };
       }
 
-      if (data.user) {
-        setSupabaseUser(data.user);
-        if (data.session) {
-          setSession(data.session);
-          setIsCloudMode(true);
+      if (data.session?.access_token && data.user) {
+        const versionAtSignUp = ++authVersionRef.current;
+        applySessionState(data.session);
+        setIsCloudMode(true);
+        if (typeof localStorage !== 'undefined') {
           localStorage.setItem('tradesync_mode', 'cloud');
         }
 
-        // Fetch / poll for profile creation
+        // Fetch / poll for profile creation only when an active authenticated session exists
         setTimeout(async () => {
+          if (authVersionRef.current !== versionAtSignUp) return;
           const p = await fetchProfile(data.user!.id);
-          if (p) {
+          if (p && authVersionRef.current === versionAtSignUp) {
             setProfile(p);
             setIsCloudMode(true);
           }
         }, 1000);
+
+        return { success: true, requiresEmailConfirmation: false };
       }
 
-      return { success: true };
+      // Email confirmation enabled: user must confirm email and sign in before entering workspace
+      if (data.user) {
+        applySessionState(null);
+        setProfile(null);
+        return { success: true, requiresEmailConfirmation: true };
+      }
+
+      return { success: false, error: 'Registration did not return a user record.' };
     } catch (err: any) {
       const msg = err.message || 'An error occurred during registration';
       setAuthError(msg);
@@ -228,18 +327,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return { success: false, error: error.message };
       }
 
-      if (data.user) {
-        setSupabaseUser(data.user);
-        if (data.session) {
-          setSession(data.session);
-        }
-        setIsCloudMode(true);
-        localStorage.setItem('tradesync_mode', 'cloud');
+      if (!data.session?.access_token || !data.user) {
+        const msg =
+          'Sign in completed without an active authentication session. Please verify email confirmation or try again.';
+        setAuthError(msg);
+        return { success: false, error: msg };
+      }
 
-        const userProfile = await fetchProfile(data.user.id);
-        if (userProfile) {
-          setProfile(userProfile);
-        }
+      const versionAtSignIn = ++authVersionRef.current;
+      applySessionState(data.session);
+      setIsCloudMode(true);
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('tradesync_mode', 'cloud');
+      }
+
+      const userProfile = await fetchProfile(data.user.id);
+      if (authVersionRef.current === versionAtSignIn && userProfile) {
+        setProfile(userProfile);
       }
 
       return { success: true };
@@ -252,21 +356,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Sign Out — securely purge cached session/role keys and return to Login Page
   const signOut = async () => {
-    if (configured) {
-      await supabase.auth.signOut();
-    }
-    setSession(null);
-    setSupabaseUser(null);
-    setProfile(null);
-    setIsRecoveryMode(false);
-    setDemoSandboxActive(false);
-    setIsCloudMode(configured);
-    if (typeof localStorage !== 'undefined') {
-      localStorage.removeItem('tradesync_mode');
-      localStorage.removeItem('tradesync_demo_sandbox_entered');
-      localStorage.removeItem('tradesync_active_demo_user');
-      localStorage.removeItem('tradesync_users');
-      localStorage.removeItem('tradesync_mt5_accounts');
+    authVersionRef.current += 1;
+    try {
+      if (configured) {
+        await supabase.auth.signOut();
+      }
+    } finally {
+      applySessionState(null);
+      setProfile(null);
+      setIsRecoveryMode(false);
+      setDemoSandboxActive(false);
+      setIsCloudMode(configured);
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem('tradesync_mode');
+        localStorage.removeItem('tradesync_demo_sandbox_entered');
+        localStorage.removeItem('tradesync_active_demo_user');
+        localStorage.removeItem('tradesync_users');
+        localStorage.removeItem('tradesync_mt5_accounts');
+      }
     }
   };
 
@@ -333,22 +440,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  // Refresh expired access token using Supabase client session-refresh flow
+  // Refresh expired access token using single-flight session manager
   const refreshSession = async (): Promise<{ success: boolean; error?: string }> => {
     if (!configured) return { success: false, error: 'Supabase credentials are not configured.' };
     try {
-      const { data, error } = await supabase.auth.refreshSession(
-        session?.refresh_token ? { refresh_token: session.refresh_token } : undefined
-      );
-      if (error || !data.session) {
-        return { success: false, error: error?.message || 'Failed to refresh authentication session.' };
-      }
-      setSession(data.session);
-      setSupabaseUser(data.user);
-      await supabase.auth.setSession({
-        access_token: data.session.access_token,
-        refresh_token: data.session.refresh_token,
+      const res = await ensureValidSession({
+        forceRefresh: true,
+        preferredSession: activeSessionRef.current,
       });
+      if (!res.valid || !res.session?.access_token) {
+        if (res.needsReauth) {
+          applySessionState(null);
+          setProfile(null);
+        }
+        return { success: false, error: res.error || 'Failed to refresh authentication session.' };
+      }
+      applySessionState(res.session);
       return { success: true };
     } catch (err: any) {
       return { success: false, error: err.message || 'Error refreshing session' };
@@ -357,13 +464,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Proactively check session validity and refresh if expired or near expiration
   const checkAndRefreshSession = async (): Promise<Session | null> => {
-    const res = await ensureValidSession();
-    if (res.valid && res.session) {
-      if (res.refreshed) {
-        setSession(res.session);
-        setSupabaseUser(res.session.user);
-      }
+    const res = await ensureValidSession({ preferredSession: activeSessionRef.current });
+    if (res.valid && res.session?.access_token) {
+      applySessionState(res.session);
       return res.session;
+    }
+    if (res.needsReauth) {
+      applySessionState(null);
+      setProfile(null);
     }
     return null;
   };
@@ -372,7 +480,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const promoteUser = async (targetUserId: string, newRole: UserRole) => {
     // Ensure token is non-expired before making backend call
     const activeSession = await checkAndRefreshSession();
-    const token = activeSession?.access_token || session?.access_token;
+    const token = activeSession?.access_token;
     if (!token) {
       return { success: false, error: 'Unauthorized: You must be logged in as an administrator.' };
     }
@@ -411,7 +519,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const isUserAuthenticated = Boolean(session?.user || supabaseUser);
+  const isUserAuthenticated = Boolean(session?.access_token && session?.user);
 
   // Authoritative administrator check: requires active profile with role === 'admin'
   const isProjectOwnerOrAdmin = profile?.role === 'admin' && profile?.status === 'active';

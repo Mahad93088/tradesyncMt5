@@ -1,5 +1,6 @@
+import type { Session } from '@supabase/supabase-js';
 import { supabase, isSupabaseConfigured, DbTrade } from '../lib/supabase';
-import { ensureValidSession } from '../lib/sessionManager';
+import { ensureValidSession, getJwtExpirationSeconds } from '../lib/sessionManager';
 import { MT5Account, MT5AccountType, User, ParentChildLink, Trade } from '../types';
 import { normalizeStoredAccountType, parseStrictNonNegativeBalance } from '../lib/accountValidation';
 
@@ -1084,6 +1085,9 @@ export const mt5AdminService = {
     };
     isCloudMode?: boolean;
     useSelfServiceEndpoint?: boolean;
+    session?: Session | null;
+    accessToken?: string;
+    apiBaseUrl?: string;
   }): Promise<{
     success: boolean;
     account?: MT5Account;
@@ -1198,51 +1202,99 @@ export const mt5AdminService = {
         };
       }
 
-      if (!isSupabaseConfigured()) {
+      const isUsableAccessToken = (token?: string | null): boolean => {
+        if (!token || typeof token !== 'string' || !token.trim()) return false;
+        const exp = getJwtExpirationSeconds(token);
+        if (exp === null) return true;
+        return exp - Math.floor(Date.now() / 1000) > 10;
+      };
+
+      const configured = isSupabaseConfigured();
+      let sessionCheck: Awaited<ReturnType<typeof ensureValidSession>> | null = null;
+      let accessToken = '';
+
+      if (configured) {
+        sessionCheck = await ensureValidSession({
+          preferredSession: params.session ?? undefined,
+        });
+        if (sessionCheck.valid && sessionCheck.session?.access_token) {
+          accessToken = sessionCheck.session.access_token;
+        } else if (isUsableAccessToken(params.accessToken)) {
+          accessToken = params.accessToken!;
+        }
+      } else if (isUsableAccessToken(params.session?.access_token)) {
+        accessToken = params.session!.access_token;
+      } else if (isUsableAccessToken(params.accessToken)) {
+        accessToken = params.accessToken!;
+      } else {
         return {
           success: false,
+          code: 'SUPABASE_NOT_CONFIGURED',
           error: 'Supabase is not configured in Cloud Mode.',
         };
       }
 
-      const sessionCheck = await ensureValidSession();
-      if (!sessionCheck.valid || !sessionCheck.session?.access_token) {
+      if (!accessToken) {
         return {
           success: false,
-          error: sessionCheck.error || 'Authentication required to register MT5 accounts in Cloud Mode.',
+          code: 'AUTH_SESSION_REQUIRED',
+          error: sessionCheck?.error || 'No active authentication session found. Please sign in to continue.',
         };
       }
 
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${sessionCheck.session.access_token}`,
-      };
+      const baseUrl = (params.apiBaseUrl || '').replace(/\/+$/, '');
+      const targetEndpoint = `${baseUrl}${
+        params.useSelfServiceEndpoint
+          ? '/api/v1/bridge/accounts/register'
+          : '/api/v1/admin/accounts/register'
+      }`;
 
-      const targetEndpoint = params.useSelfServiceEndpoint
-        ? '/api/v1/bridge/accounts/register'
-        : '/api/v1/admin/accounts/register';
+      const requestBody = JSON.stringify({
+        accountRole: params.accountRole,
+        brokerName: params.brokerName.trim(),
+        brokerId: params.brokerId || undefined,
+        tradingSymbol: params.tradingSymbol || undefined,
+        brokerServer: params.brokerServer.trim(),
+        accountNumber: params.accountNumber.trim(),
+        accountType: 'demo',
+        ...(parsedBalance !== undefined ? { balance: parsedBalance } : {}),
+        ...(parsedEquity !== undefined ? { equity: parsedEquity } : {}),
+        ...(normalizedCurrency !== undefined ? { currency: normalizedCurrency } : {}),
+        ...(parsedLeverage !== undefined ? { leverage: parsedLeverage } : {}),
+        userId: params.userId,
+        parentAccountId: params.parentAccountId,
+        lotSettings: params.lotSettings,
+      });
+
+      const sendRegisterRequest = async (bearerToken: string) =>
+        fetch(targetEndpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${bearerToken}`,
+          },
+          body: requestBody,
+        });
 
       // 1. Authoritative server registration endpoint
-      const response = await fetch(targetEndpoint, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          accountRole: params.accountRole,
-          brokerName: params.brokerName.trim(),
-          brokerId: params.brokerId || undefined,
-          tradingSymbol: params.tradingSymbol || undefined,
-          brokerServer: params.brokerServer.trim(),
-          accountNumber: params.accountNumber.trim(),
-          accountType: 'demo',
-          ...(parsedBalance !== undefined ? { balance: parsedBalance } : {}),
-          ...(parsedEquity !== undefined ? { equity: parsedEquity } : {}),
-          ...(normalizedCurrency !== undefined ? { currency: normalizedCurrency } : {}),
-          ...(parsedLeverage !== undefined ? { leverage: parsedLeverage } : {}),
-          userId: params.userId,
-          parentAccountId: params.parentAccountId,
-          lotSettings: params.lotSettings,
-        }),
-      });
+      let response = await sendRegisterRequest(accessToken);
+
+      // If backend rejected token as expired/invalid, force one single-flight refresh and retry once
+      if (response.status === 401 && configured) {
+        const retryCheck = await ensureValidSession({
+          forceRefresh: true,
+          preferredSession: sessionCheck?.session ?? params.session ?? undefined,
+        });
+        if (!retryCheck.valid || !retryCheck.session?.access_token) {
+          return {
+            success: false,
+            code: 'AUTH_SESSION_EXPIRED',
+            error: retryCheck.error || 'Your authentication session has expired. Please sign in to continue.',
+          };
+        }
+        accessToken = retryCheck.session.access_token;
+        response = await sendRegisterRequest(accessToken);
+      }
 
       const parsed = await this.safeParseApiResponse(response);
       const result = parsed.data;

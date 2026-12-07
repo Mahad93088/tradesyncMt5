@@ -279,7 +279,9 @@ export const LoginPage: React.FC = () => {
 
     if (res.success) {
       setSuccessMsg(
-        'Trader account created. If email confirmation is enabled, check your inbox before signing in.'
+        res.requiresEmailConfirmation
+          ? 'Trader account created. Please check your inbox and confirm your email address, then sign in to continue.'
+          : 'Trader account created. Signing you into your workspace...'
       );
       setPassword('');
       setConfirmPassword('');

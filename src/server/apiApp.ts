@@ -157,36 +157,46 @@ export function createApiApp(deps?: ApiAppDependencies) {
     return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(uuid.trim());
   };
 
+  const pickFirstNonPlaceholder = (...candidates: unknown[]): string => {
+    for (const candidate of candidates) {
+      const cleaned = cleanEnvValue(candidate);
+      if (cleaned && !isPlaceholderValue(cleaned)) {
+        return cleaned;
+      }
+    }
+    return '';
+  };
+
   // Supabase Configuration (Vercel & Node environment variables — no hardcoded fallbacks)
-  const rawSupabaseUrl = cleanEnvValue(
-    process.env.VITE_SUPABASE_URL ||
-    process.env.SUPABASE_URL ||
+  const rawSupabaseUrl = pickFirstNonPlaceholder(
+    process.env.VITE_SUPABASE_URL,
+    process.env.SUPABASE_URL,
     process.env.NEXT_PUBLIC_SUPABASE_URL
   );
-  const rawPublishableKey = cleanEnvValue(
-    process.env.VITE_SUPABASE_ANON_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
+  const rawPublishableKey = pickFirstNonPlaceholder(
+    process.env.VITE_SUPABASE_ANON_KEY,
+    process.env.SUPABASE_ANON_KEY,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
   );
 
   const effectiveServerUrl = deps?.supabaseUrlOverride !== undefined
     ? deps.supabaseUrlOverride
-    : (!isPlaceholderValue(rawSupabaseUrl) ? rawSupabaseUrl : '');
+    : rawSupabaseUrl;
   const effectivePublishableKey = deps?.publishableKeyOverride !== undefined
     ? deps.publishableKeyOverride
-    : (!isPlaceholderValue(rawPublishableKey) ? rawPublishableKey : '');
+    : rawPublishableKey;
 
   const supabaseUrl = normalizeSupabaseUrl(effectiveServerUrl);
   const publishableKey = effectivePublishableKey;
-  const rawServiceRoleKey = cleanEnvValue(
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_SECRET_KEY ||
-    process.env.SUPABASE_SERVICE_KEY ||
+  const rawServiceRoleKey = pickFirstNonPlaceholder(
+    process.env.SUPABASE_SERVICE_ROLE_KEY,
+    process.env.SUPABASE_SECRET_KEY,
+    process.env.SUPABASE_SERVICE_KEY,
     process.env.SERVICE_ROLE_KEY
   );
   const serviceRoleKey = deps?.serviceRoleKeyOverride !== undefined
     ? deps.serviceRoleKeyOverride
-    : (!isPlaceholderValue(rawServiceRoleKey) ? rawServiceRoleKey : '');
+    : rawServiceRoleKey;
 
   const hasServiceRoleAccess = Boolean(deps?.serviceRoleClientOverride) || Boolean(supabaseUrl && serviceRoleKey);
 
@@ -283,7 +293,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
     options: { requireAdmin?: boolean; requireServiceRole?: boolean } = {}
   ): Promise<AuthenticatedCaller | null> => {
     const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    if (!authHeader || !/^Bearer\s+/i.test(authHeader)) {
       res.status(401).json({ success: false, error: 'Unauthorized: Missing or malformed Authorization Bearer token.' });
       return null;
     }
@@ -297,8 +307,10 @@ export function createApiApp(deps?: ApiAppDependencies) {
       return null;
     }
 
+    const serviceClient = getServiceRoleClient();
     const explicitEmptyConfig = deps?.supabaseUrlOverride === '' || deps?.publishableKeyOverride === '';
-    if (explicitEmptyConfig || (!deps?.authUserResolverOverride && (!supabaseUrl || !publishableKey))) {
+    const hasVerificationClient = Boolean(supabaseUrl && (publishableKey || serviceClient));
+    if (explicitEmptyConfig || (!deps?.authUserResolverOverride && !hasVerificationClient)) {
       res.status(503).json({
         success: false,
         code: 'SUPABASE_CONFIG_MISSING',
@@ -313,7 +325,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
             auth: { autoRefreshToken: false, persistSession: false },
             global: { headers: { Authorization: `Bearer ${token}` } },
           })
-        : (null as any);
+        : null;
 
     let callerUser: any = null;
     let authError: any = null;
@@ -322,7 +334,8 @@ export function createApiApp(deps?: ApiAppDependencies) {
       callerUser = resolved.user;
       authError = resolved.error;
     } else {
-      const userRes = await authClient.auth.getUser(token);
+      const verifierClient = authClient || serviceClient;
+      const userRes = await verifierClient!.auth.getUser(token);
       callerUser = userRes.data?.user;
       authError = userRes.error;
     }
@@ -332,7 +345,6 @@ export function createApiApp(deps?: ApiAppDependencies) {
       return null;
     }
 
-    const serviceClient = getServiceRoleClient();
     if (options.requireServiceRole && !serviceClient) {
       requireServiceRoleClient(res);
       return null;
@@ -390,7 +402,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
       profile: callerProfile,
       isVerifiedAdmin,
       token,
-      authClient,
+      authClient: (authClient || serviceClient)!,
     };
   };
 

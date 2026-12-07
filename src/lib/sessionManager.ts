@@ -9,6 +9,25 @@ export interface SessionCheckResult {
   needsReauth?: boolean;
 }
 
+export interface SessionBridge {
+  waitForInit?: () => Promise<void>;
+  getActiveSession?: () => Session | null;
+  onSessionUpdated?: (session: Session | null, reason: 'refreshed' | 'invalidated') => void;
+}
+
+let registeredBridge: SessionBridge | null = null;
+let inFlightEnsurePromise: Promise<SessionCheckResult> | null = null;
+let inFlightRefreshPromise: Promise<SessionCheckResult> | null = null;
+
+/**
+ * Connects AuthContext's initialization lifecycle and live React Session state
+ * to sessionManager so concurrent callers wait for startup restoration and
+ * share single-flight token refreshes cleanly.
+ */
+export const registerSessionBridge = (bridge: SessionBridge | null): void => {
+  registeredBridge = bridge;
+};
+
 /**
  * Custom error class for expired or missing JWT sessions.
  */
@@ -87,15 +106,113 @@ export const isJwtExpiredError = (err: any): boolean => {
   );
 };
 
+const isDefinitiveSessionInvalidError = (err: any): boolean => {
+  if (!err) return false;
+  const msg = String(err.message || err.error_description || '');
+  const code = String(err.code || '');
+  const status = Number(err.status || err.statusCode || 0);
+  if (status >= 500 || err.name === 'AuthRetryableFetchError') {
+    return false;
+  }
+  return (
+    code === 'refresh_token_not_found' ||
+    code === 'refresh_token_already_used' ||
+    code === 'session_expired' ||
+    code === 'session_not_found' ||
+    /invalid refresh token/i.test(msg) ||
+    /refresh token not found/i.test(msg) ||
+    /refresh token already used/i.test(msg) ||
+    /auth session missing/i.test(msg) ||
+    /session.*expired/i.test(msg)
+  );
+};
+
+const isTokenExpiredOrExpiringSoon = (session: Session, thresholdSeconds: number): boolean => {
+  const jwtExp = getJwtExpirationSeconds(session.access_token);
+  const expiresAtSec = jwtExp ?? session.expires_at ?? 0;
+  const nowSec = Math.floor(Date.now() / 1000);
+  return !expiresAtSec || expiresAtSec - nowSec <= thresholdSeconds;
+};
+
+const performSingleFlightRefresh = async (fallbackRefreshToken?: string): Promise<SessionCheckResult> => {
+  if (inFlightRefreshPromise) {
+    return inFlightRefreshPromise;
+  }
+
+  inFlightRefreshPromise = (async (): Promise<SessionCheckResult> => {
+    try {
+      // Prefer calling refreshSession() without arguments so GoTrue reads the latest
+      // rotated refresh_token from storage inside its internal lock.
+      let { data: refreshData, error: refreshError } = await supabase.auth.refreshSession();
+
+      if ((refreshError || !refreshData?.session) && fallbackRefreshToken && isDefinitiveSessionInvalidError(refreshError) === false) {
+        // Retry once with fallback refresh token only if storage lacked a session yet
+        const storedAfter = await supabase.auth.getSession().catch(() => null);
+        if (!storedAfter?.data?.session) {
+          const fallbackRes = await supabase.auth.refreshSession({ refresh_token: fallbackRefreshToken });
+          refreshData = fallbackRes.data;
+          refreshError = fallbackRes.error;
+        } else if (!isTokenExpiredOrExpiringSoon(storedAfter.data.session, 5)) {
+          registeredBridge?.onSessionUpdated?.(storedAfter.data.session, 'refreshed');
+          return {
+            valid: true,
+            refreshed: true,
+            session: storedAfter.data.session,
+          };
+        }
+      }
+
+      if (refreshError || !refreshData?.session?.access_token) {
+        console.warn('[sessionManager] Token refresh flow failed:', refreshError?.message);
+        // Check if another tab or GoTrue autoRefreshToken concurrently saved a valid session
+        const postErrorCheck = await supabase.auth.getSession().catch(() => null);
+        const recovered = postErrorCheck?.data?.session;
+        if (recovered?.access_token && !isTokenExpiredOrExpiringSoon(recovered, 5)) {
+          registeredBridge?.onSessionUpdated?.(recovered, 'refreshed');
+          return {
+            valid: true,
+            refreshed: true,
+            session: recovered,
+          };
+        }
+
+        if (isDefinitiveSessionInvalidError(refreshError) || !recovered) {
+          registeredBridge?.onSessionUpdated?.(null, 'invalidated');
+        }
+
+        return {
+          valid: false,
+          refreshed: false,
+          session: null,
+          error: 'Your authentication session has expired. Please sign in again to continue.',
+          needsReauth: true,
+        };
+      }
+
+      registeredBridge?.onSessionUpdated?.(refreshData.session, 'refreshed');
+      console.info('[sessionManager] Session refreshed successfully. Fresh access token granted.');
+      return {
+        valid: true,
+        refreshed: true,
+        session: refreshData.session,
+      };
+    } finally {
+      inFlightRefreshPromise = null;
+    }
+  })();
+
+  return inFlightRefreshPromise;
+};
+
 /**
  * Verifies the current Supabase authentication session.
- * If the current access token is expired or expiring within `refreshThresholdSeconds` (default 90s),
- * it proactively invokes the supported Supabase client session-refresh flow (`supabase.auth.refreshSession()`)
- * to exchange the refresh token for a fresh access token.
+ * Deduplicates concurrent checks/refreshes so simultaneous dashboard syncs and form submissions
+ * never collide on Supabase refresh-token rotation.
  */
 export const ensureValidSession = async (options?: {
   forceRefresh?: boolean;
   refreshThresholdSeconds?: number;
+  preferredSession?: Session | null;
 }): Promise<SessionCheckResult> => {
   if (!isSupabaseConfigured()) {
     return {
@@ -109,82 +226,97 @@ export const ensureValidSession = async (options?: {
 
   const thresholdSeconds = options?.refreshThresholdSeconds ?? 90;
 
-  try {
-    // 1. Fetch current cached session from Supabase client
-    const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+  if (!options?.forceRefresh && inFlightEnsurePromise) {
+    return inFlightEnsurePromise;
+  }
 
-    if (sessionError) {
-      console.warn('[sessionManager] getSession notice:', sessionError.message);
-    }
+  const runCheck = async (): Promise<SessionCheckResult> => {
+    try {
+      // Wait for AuthProvider's initial session restoration to settle on page load/refresh
+      if (registeredBridge?.waitForInit) {
+        await registeredBridge.waitForInit().catch(() => {});
+      }
 
-    if (!session || !session.access_token) {
-      return {
-        valid: false,
-        refreshed: false,
-        session: null,
-        error: 'No active authentication session found. Please sign in to continue.',
-        needsReauth: true,
-      };
-    }
+      // 1. Fetch current cached/persisted session from Supabase client
+      const { data: { session: storedSession }, error: sessionError } = await supabase.auth.getSession();
 
-    // 2. Check token expiration directly from JWT payload or session metadata
-    const jwtExp = getJwtExpirationSeconds(session.access_token);
-    const expiresAtSec = jwtExp ?? session.expires_at ?? 0;
-    const nowSec = Math.floor(Date.now() / 1000);
+      if (sessionError) {
+        console.warn('[sessionManager] getSession notice:', sessionError.message);
+      }
 
-    const isExpiredOrExpiringSoon = options?.forceRefresh || !expiresAtSec || (expiresAtSec - nowSec <= thresholdSeconds);
+      let activeSession: Session | null = storedSession && storedSession.access_token ? storedSession : null;
 
-    if (isExpiredOrExpiringSoon) {
-      console.info(
-        `[sessionManager] Token is expired or expiring soon (exp: ${expiresAtSec}, now: ${nowSec}, diff: ${expiresAtSec - nowSec}s). Invoking Supabase client refreshSession flow...`
-      );
+      // 2. If Supabase client storage returned null (e.g. embedded storage restriction or just-signed-in sync),
+      // check only a real, authenticated Session supplied by caller or AuthProvider.
+      if (!activeSession) {
+        const candidateSession = options?.preferredSession || registeredBridge?.getActiveSession?.() || null;
+        if (candidateSession?.access_token) {
+          if (!isTokenExpiredOrExpiringSoon(candidateSession, thresholdSeconds)) {
+            activeSession = candidateSession;
+          } else if (candidateSession.refresh_token) {
+            return await performSingleFlightRefresh(candidateSession.refresh_token);
+          }
+        }
+      }
 
-      // Supported Supabase client session-refresh flow
-      const { data: refreshData, error: refreshError } = await supabase.auth.refreshSession(
-        session.refresh_token ? { refresh_token: session.refresh_token } : undefined
-      );
-
-      if (refreshError || !refreshData.session) {
-        console.warn('[sessionManager] Token refresh flow failed:', refreshError?.message);
+      if (!activeSession || !activeSession.access_token) {
+        registeredBridge?.onSessionUpdated?.(null, 'invalidated');
         return {
           valid: false,
           refreshed: false,
           session: null,
-          error: 'Your authentication session has expired. Please sign in again to continue.',
+          error: 'No active authentication session found. Please sign in to continue.',
           needsReauth: true,
         };
       }
 
-      // Explicitly synchronize client session
-      await supabase.auth.setSession({
-        access_token: refreshData.session.access_token,
-        refresh_token: refreshData.session.refresh_token,
-      });
+      // 3. Check token expiration directly from JWT payload or session metadata
+      if (options?.forceRefresh || isTokenExpiredOrExpiringSoon(activeSession, thresholdSeconds)) {
+        const jwtExp = getJwtExpirationSeconds(activeSession.access_token);
+        const expiresAtSec = jwtExp ?? activeSession.expires_at ?? 0;
+        const nowSec = Math.floor(Date.now() / 1000);
+        console.info(
+          `[sessionManager] Token is expired or expiring soon (exp: ${expiresAtSec}, now: ${nowSec}, diff: ${expiresAtSec - nowSec}s). Invoking Supabase client refreshSession flow...`
+        );
 
-      console.info('[sessionManager] Session refreshed successfully. Fresh access token granted.');
+        const refreshRes = await performSingleFlightRefresh(activeSession.refresh_token);
+        if (!refreshRes.valid && !options?.forceRefresh && !isTokenExpiredOrExpiringSoon(activeSession, 5)) {
+          // Proactive refresh failed transiently while access token is still valid — preserve active session
+          return {
+            valid: true,
+            refreshed: false,
+            session: activeSession,
+          };
+        }
+        return refreshRes;
+      }
+
+      // Session is currently valid and non-expired
       return {
         valid: true,
-        refreshed: true,
-        session: refreshData.session,
+        refreshed: false,
+        session: activeSession,
+      };
+    } catch (err: any) {
+      console.error('[sessionManager] Error during session validation:', err);
+      return {
+        valid: false,
+        refreshed: false,
+        session: null,
+        error: err.message || 'Session verification failure.',
+        needsReauth: true,
       };
     }
+  };
 
-    // Session is currently valid and non-expired
-    return {
-      valid: true,
-      refreshed: false,
-      session,
-    };
-  } catch (err: any) {
-    console.error('[sessionManager] Error during session validation:', err);
-    return {
-      valid: false,
-      refreshed: false,
-      session: null,
-      error: err.message || 'Session verification failure.',
-      needsReauth: true,
-    };
+  if (options?.forceRefresh) {
+    return runCheck();
   }
+
+  inFlightEnsurePromise = runCheck().finally(() => {
+    inFlightEnsurePromise = null;
+  });
+  return inFlightEnsurePromise;
 };
 
 /**
@@ -203,36 +335,25 @@ export const executeWithAuthRetry = async <T>(
     );
   }
 
-  // Ensure client session is synced
-  await supabase.auth.setSession({
-    access_token: check.session.access_token,
-    refresh_token: check.session.refresh_token,
-  });
-
   try {
     return await operation(check.session);
   } catch (err: any) {
-    // 2. If PostgREST responds with JWT expired, attempt an explicit refresh and single retry
+    // 2. If PostgREST responds with JWT expired, attempt an explicit single-flight refresh and single retry
     if (isJwtExpiredError(err)) {
       console.warn('[executeWithAuthRetry] JWT expired error intercepted. Refreshing session and retrying operation...');
 
-      const { data: refreshData, error: refreshErr } = await supabase.auth.refreshSession(
-        check.session.refresh_token ? { refresh_token: check.session.refresh_token } : undefined
-      );
+      const refreshCheck = await ensureValidSession({
+        forceRefresh: true,
+        preferredSession: check.session,
+      });
 
-      if (refreshErr || !refreshData.session) {
-        console.error('[executeWithAuthRetry] Session refresh attempt failed:', refreshErr?.message);
+      if (!refreshCheck.valid || !refreshCheck.session) {
+        console.error('[executeWithAuthRetry] Session refresh attempt failed:', refreshCheck.error);
         throw new SessionExpiredError('Your authentication session has expired. Please sign in again to continue.');
       }
 
-      // Explicitly update Supabase client session before retry
-      await supabase.auth.setSession({
-        access_token: refreshData.session.access_token,
-        refresh_token: refreshData.session.refresh_token,
-      });
-
       console.info('[executeWithAuthRetry] Retrying database operation with refreshed session token...');
-      return await operation(refreshData.session);
+      return await operation(refreshCheck.session);
     }
 
     throw err;

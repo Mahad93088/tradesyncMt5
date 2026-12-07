@@ -35,8 +35,8 @@ export const RegisterMT5AccountModal: React.FC<RegisterMT5AccountModalProps> = (
   defaultRole = 'parent',
   onSuccess,
 }) => {
-  const { isCloudMode } = useAuth();
-  const { addAuditLog, currentUser, setMt5Accounts, mt5Accounts, users, brokers, refreshCloudData } = useApp();
+  const { isCloudMode, isLoading: authLoading, session, checkAndRefreshSession } = useAuth();
+  const { addAuditLog, currentUser, setMt5Accounts, mt5Accounts, users, brokers, refreshCloudData, setIsAuthModalOpen } = useApp();
 
   const isAdminCaller = currentUser.role === 'admin';
   const lockedRole: 'parent' | 'child' =
@@ -210,6 +210,15 @@ export const RegisterMT5AccountModal: React.FC<RegisterMT5AccountModalProps> = (
     setIsSubmitting(true);
 
     try {
+      let activeSession = session;
+      if (isCloudMode) {
+        activeSession = await checkAndRefreshSession();
+        if (!activeSession?.access_token) {
+          setErrorMessage('No active authentication session found. Please sign in to continue.');
+          return;
+        }
+      }
+
       const effectiveOwnerId = isAdminCaller ? selectedOwnerId || undefined : currentUser.id;
       const res = await mt5AdminService.registerMT5Account({
         accountRole,
@@ -236,6 +245,8 @@ export const RegisterMT5AccountModal: React.FC<RegisterMT5AccountModalProps> = (
                   copyPendingOrders: false,
                 }
             : undefined,
+        session: activeSession,
+        accessToken: activeSession?.access_token,
         isCloudMode,
         useSelfServiceEndpoint: isCloudMode && !isAdminCaller,
       });
@@ -788,9 +799,23 @@ export const RegisterMT5AccountModal: React.FC<RegisterMT5AccountModalProps> = (
 
             {/* Error Message */}
             {errorMessage && (
-              <div className="rounded-xl border border-rose-800 bg-rose-950/40 p-3 flex items-start gap-2.5 text-xs text-rose-300">
-                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-400" />
-                <span>{errorMessage}</span>
+              <div className="rounded-xl border border-rose-800 bg-rose-950/40 p-3 flex items-start justify-between gap-3 text-xs text-rose-300">
+                <div className="flex items-start gap-2.5">
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-400" />
+                  <span>{errorMessage}</span>
+                </div>
+                {(/session|sign in|expired|unauthorized/i.test(errorMessage) && typeof setIsAuthModalOpen === 'function') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      setIsAuthModalOpen(true);
+                    }}
+                    className="shrink-0 rounded-lg border border-rose-700 bg-rose-900/50 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-800 transition-colors"
+                  >
+                    Sign In
+                  </button>
+                )}
               </div>
             )}
 
@@ -805,14 +830,16 @@ export const RegisterMT5AccountModal: React.FC<RegisterMT5AccountModalProps> = (
               </button>
               <button
                 type="submit"
-                disabled={isSubmitting}
+                disabled={isSubmitting || (isCloudMode && authLoading)}
                 className={`flex items-center gap-2 px-5 py-2.5 rounded-xl font-semibold text-xs text-white shadow-lg transition-all ${
                   accountRole === 'parent'
                     ? 'bg-amber-600 hover:bg-amber-500 shadow-amber-950/50'
                     : 'bg-cyan-600 hover:bg-cyan-500 shadow-cyan-950/50'
                 } disabled:opacity-50`}
               >
-                {isSubmitting ? (
+                {isCloudMode && authLoading ? (
+                  <span>Verifying Authentication Session...</span>
+                ) : isSubmitting ? (
                   <span>Registering Account & Provisioning Token...</span>
                 ) : (
                   <>

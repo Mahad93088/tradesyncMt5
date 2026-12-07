@@ -907,7 +907,7 @@ export function createDemoSimulationActions(deps: DemoSimulationDeps) {
 }
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user: authUser, isCloudMode, isConfigured } = useAuth();
+  const { user: authUser, isCloudMode, isConfigured, session: authSession, checkAndRefreshSession } = useAuth();
   const initialStateRef = React.useRef<InitialAppState | null>(null);
   const getInitialState = () => {
     if (!initialStateRef.current) {
@@ -2420,6 +2420,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     if (isCloudMode && isConfigured) {
       try {
+        const verifiedSession = (await checkAndRefreshSession()) || authSession;
+        if (!verifiedSession?.access_token) {
+          return {
+            success: false,
+            message: 'No active authentication session found. Please sign in to continue.',
+          };
+        }
+
         const res = await mt5AdminService.registerMT5Account({
           accountRole: accountData.accountRole,
           brokerName: accountData.broker,
@@ -2433,6 +2441,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...(accountData.currency ? { currency: accountData.currency } : {}),
           ...(accountData.leverage != null ? { leverage: accountData.leverage } : {}),
           userId: currentUser?.id,
+          session: verifiedSession,
+          accessToken: verifiedSession.access_token,
           isCloudMode: true,
           useSelfServiceEndpoint: currentUser?.role !== 'admin',
         });
