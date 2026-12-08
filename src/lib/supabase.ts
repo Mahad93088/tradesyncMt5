@@ -84,6 +84,12 @@ export interface DbProfile {
   role: 'admin' | 'mentor' | 'trader';
   status: 'active' | 'suspended' | 'pending';
   phone?: string;
+  timezone?: string;
+  notification_preferences?: {
+    tradeExecutionAlerts: boolean;
+    terminalConnectionAlerts: boolean;
+    dailyPerformanceDigest: boolean;
+  };
   created_at: string;
   updated_at: string;
 }

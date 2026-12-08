@@ -4,8 +4,16 @@ import { supabaseDataService } from '../services/supabaseDataService';
 import { ensureValidSession } from '../lib/sessionManager';
 import { supabase } from '../lib/supabase';
 import {
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  DEFAULT_TIMEZONE,
+  areNotificationPreferencesEqual,
+  normalizeNotificationPreferences,
+  validateProfileSettingsInput,
+} from '../lib/profileSettings';
+import {
   User,
   UserRole,
+  NotificationPreferences,
   AccountStatus,
   MT5Account,
   MentorProfile,
@@ -91,6 +99,21 @@ export interface CloudLogsStatus {
   mappings: CloudEndpointStatus;
 }
 
+export interface UpdateCurrentUserProfileInput {
+  fullName?: string;
+  phone?: string;
+  timezone?: string;
+  notificationPreferences?: Partial<NotificationPreferences>;
+}
+
+export interface UpdateCurrentUserProfileResult {
+  success: boolean;
+  persisted: boolean;
+  message?: string;
+  error?: string;
+  user?: User;
+}
+
 interface AppContextType {
   currentUser: User;
   setCurrentUser: (user: User) => void;
@@ -133,7 +156,7 @@ interface AppContextType {
 
   // Role Switching
   switchRole: (role: UserRole, specificUserId?: string) => void;
-  updateCurrentUserProfile: (data: Partial<User>) => void;
+  updateCurrentUserProfile: (data: UpdateCurrentUserProfileInput) => Promise<UpdateCurrentUserProfileResult>;
 
   // User Actions
   toggleUserStatus: (userId: string) => Promise<{ success: boolean; message?: string }>;
@@ -907,7 +930,15 @@ export function createDemoSimulationActions(deps: DemoSimulationDeps) {
 }
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user: authUser, isCloudMode, isConfigured, session: authSession, checkAndRefreshSession } = useAuth();
+  const {
+    user: authUser,
+    isCloudMode,
+    isConfigured,
+    session: authSession,
+    checkAndRefreshSession,
+    setDemoUser,
+    applyProfileSnapshot,
+  } = useAuth();
   const initialStateRef = React.useRef<InitialAppState | null>(null);
   const getInitialState = () => {
     if (!initialStateRef.current) {
@@ -1127,9 +1158,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         const headers = { Authorization: `Bearer ${token}` };
 
-        const [healthRes, verifyRes, mappingsRes, logsRes, tradesRes, dirRes, plansRes, notifRes, brokersRes] = await Promise.all([
+        const [healthRes, verifyRes, profileRes, mappingsRes, logsRes, tradesRes, dirRes, plansRes, notifRes, brokersRes] = await Promise.all([
           fetch('/api/health').catch(() => null),
           fetch('/api/supabase/verify').catch(() => null),
+          fetch('/api/v1/profile/me', { headers }).catch(() => null),
           fetch('/api/v1/bridge/mappings', { headers }).catch(() => null),
           fetch(authUser.role === 'admin' ? '/api/v1/bridge/logs' : '/api/v1/bridge/my-logs', { headers }).catch(() => null),
           fetch('/api/v1/bridge/trades', { headers }).catch(() => null),
@@ -1139,9 +1171,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           fetch(authUser.role === 'admin' ? '/api/admin/brokers' : '/api/v1/brokers', { headers }).catch(() => null),
         ]);
 
-        const [healthJson, verifyJson, mappingsParsed, logsParsed, tradesJson, dirJson, plansJson, notifJson, brokersJson] = await Promise.all([
+        const [healthJson, verifyJson, profileJson, mappingsParsed, logsParsed, tradesJson, dirJson, plansJson, notifJson, brokersJson] = await Promise.all([
           healthRes && healthRes.ok ? healthRes.json().catch(() => null) : Promise.resolve(null),
           verifyRes && verifyRes.ok ? verifyRes.json().catch(() => null) : Promise.resolve(null),
+          profileRes && profileRes.ok ? profileRes.json().catch(() => null) : Promise.resolve(null),
           parseResponseWithDiagnostics(mappingsRes, '/api/v1/bridge/mappings'),
           parseResponseWithDiagnostics(logsRes, authUser.role === 'admin' ? '/api/v1/bridge/logs' : '/api/v1/bridge/my-logs'),
           tradesRes && tradesRes.ok ? tradesRes.json().catch(() => null) : Promise.resolve(null),
@@ -1152,6 +1185,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ]);
 
         if (!isMounted) return;
+
+        const liveSelfProfile = profileJson?.success && profileJson?.profile ? profileJson.profile : null;
+        if (liveSelfProfile && liveSelfProfile.id === authUser.id) {
+          const changed =
+            liveSelfProfile.fullName !== authUser.fullName ||
+            (liveSelfProfile.phone ?? '') !== (authUser.phone ?? '') ||
+            (liveSelfProfile.timezone || DEFAULT_TIMEZONE) !== (authUser.timezone || DEFAULT_TIMEZONE) ||
+            !areNotificationPreferencesEqual(liveSelfProfile.notificationPreferences, authUser.notificationPreferences);
+          if (changed) {
+            applyProfileSnapshot(liveSelfProfile);
+          }
+        }
 
         if (brokersJson?.success && Array.isArray(brokersJson.brokers)) {
           setBrokers(brokersJson.brokers);
@@ -1278,6 +1323,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   role: p.role || 'trader',
                   status: p.status || 'active',
                   avatarUrl: p.avatar_url,
+                  phone: p.phone ?? undefined,
+                  ...(p.id === authUser.id
+                    ? {
+                        timezone: liveSelfProfile?.timezone || authUser.timezone || DEFAULT_TIMEZONE,
+                        notificationPreferences:
+                          liveSelfProfile?.notificationPreferences ||
+                          authUser.notificationPreferences ||
+                          DEFAULT_NOTIFICATION_PREFERENCES,
+                      }
+                    : {}),
                   createdAt: p.created_at || new Date().toISOString(),
                 }))
               );
@@ -1465,6 +1520,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   role: p.role || 'trader',
                   status: p.status || 'active',
                   avatarUrl: p.avatar_url,
+                  phone: p.phone ?? undefined,
+                  ...(p.id === authUser.id
+                    ? {
+                        timezone: liveSelfProfile?.timezone || authUser.timezone || DEFAULT_TIMEZONE,
+                        notificationPreferences:
+                          liveSelfProfile?.notificationPreferences ||
+                          authUser.notificationPreferences ||
+                          DEFAULT_NOTIFICATION_PREFERENCES,
+                      }
+                    : {}),
                   createdAt: p.created_at || new Date().toISOString(),
                 }))
               );
@@ -1597,11 +1662,122 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const updateCurrentUserProfile = (data: Partial<User>) => {
-    setCurrentUser((prev) => ({ ...prev, ...data }));
-    setUsers((prev) =>
-      prev.map((u) => (u.id === currentUser.id ? { ...u, ...data } : u))
+  const updateCurrentUserProfile = async (
+    data: UpdateCurrentUserProfileInput
+  ): Promise<UpdateCurrentUserProfileResult> => {
+    const validation = validateProfileSettingsInput(data);
+    if (!validation.valid) {
+      return {
+        success: false,
+        persisted: false,
+        error: validation.error || 'Invalid profile settings payload.',
+      };
+    }
+
+    if (isCloudMode && isConfigured) {
+      try {
+        const sessionCheck = await ensureValidSession({ preferredSession: authSession });
+        const token = sessionCheck.session?.access_token;
+        if (!sessionCheck.valid || !token) {
+          return {
+            success: false,
+            persisted: false,
+            error: sessionCheck.error || 'No active authentication session found. Please sign in to continue.',
+          };
+        }
+
+        const res = await fetch('/api/v1/profile/me', {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            ...(validation.fullName !== undefined ? { fullName: validation.fullName } : {}),
+            ...(validation.phone !== undefined ? { phone: validation.phone } : {}),
+            ...(validation.timezone !== undefined ? { timezone: validation.timezone } : {}),
+            ...(validation.notificationPreferences !== undefined
+              ? { notificationPreferences: validation.notificationPreferences }
+              : {}),
+          }),
+        });
+
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json?.success || !json?.profile) {
+          return {
+            success: false,
+            persisted: false,
+            error: json?.error || `HTTP ${res.status}: Failed to save profile settings.`,
+          };
+        }
+
+        const saved = json.profile;
+        const normalizedNotifs = normalizeNotificationPreferences(
+          saved.notificationPreferences,
+          DEFAULT_NOTIFICATION_PREFERENCES
+        );
+
+        const updatedUser: User = {
+          ...currentUser,
+          id: saved.id || currentUser.id,
+          email: saved.email || currentUser.email,
+          fullName: saved.fullName ?? currentUser.fullName,
+          phone: saved.phone ?? '',
+          avatarUrl: saved.avatarUrl ?? currentUser.avatarUrl,
+          role: saved.role || currentUser.role,
+          status: saved.status || currentUser.status,
+          timezone: saved.timezone || DEFAULT_TIMEZONE,
+          notificationPreferences: normalizedNotifs,
+        };
+
+        applyProfileSnapshot(saved);
+        setCurrentUser(updatedUser);
+        setUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? { ...u, ...updatedUser } : u)));
+
+        return {
+          success: true,
+          persisted: true,
+          message: 'Settings saved to your account.',
+          user: updatedUser,
+        };
+      } catch (err: any) {
+        return {
+          success: false,
+          persisted: false,
+          error: err?.message || 'Network error saving profile settings.',
+        };
+      }
+    }
+
+    // Offline / Preview fallback persistence via localStorage
+    const nextNotificationPreferences = normalizeNotificationPreferences(
+      {
+        ...(currentUser.notificationPreferences || DEFAULT_NOTIFICATION_PREFERENCES),
+        ...(validation.notificationPreferences || {}),
+      },
+      DEFAULT_NOTIFICATION_PREFERENCES
     );
+
+    const updatedUser: User = {
+      ...currentUser,
+      ...(validation.fullName !== undefined ? { fullName: validation.fullName } : {}),
+      ...(validation.phone !== undefined ? { phone: validation.phone } : {}),
+      ...(validation.timezone !== undefined ? { timezone: validation.timezone } : {}),
+      notificationPreferences: nextNotificationPreferences,
+    };
+
+    setCurrentUser(updatedUser);
+    setUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? { ...u, ...updatedUser } : u)));
+    if (updatedUser.id === authUser.id) {
+      setDemoUser(updatedUser);
+    }
+
+    return {
+      success: true,
+      persisted: true,
+      message: 'Settings saved to preview workspace.',
+      user: updatedUser,
+    };
   };
 
   // User Actions

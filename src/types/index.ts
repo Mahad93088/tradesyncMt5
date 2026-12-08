@@ -13,6 +13,12 @@ export type ConnectionStatus = 'connected' | 'disconnected' | 'connecting' | 'er
 export type SubscriptionStatus = 'active' | 'expired' | 'trial' | 'cancelled' | 'pending' | 'suspended';
 export type CopyLinkStatus = 'active' | 'paused' | 'suspended' | 'unlinked' | 'error';
 
+export interface NotificationPreferences {
+  tradeExecutionAlerts: boolean;
+  terminalConnectionAlerts: boolean;
+  dailyPerformanceDigest: boolean;
+}
+
 export interface User {
   id: string;
   email: string;
@@ -23,6 +29,8 @@ export interface User {
   status: AccountStatus;
   createdAt: string;
   phone?: string;
+  timezone?: string;
+  notificationPreferences?: NotificationPreferences;
   lastLoginAt?: string;
 }
 

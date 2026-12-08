@@ -10,6 +10,13 @@ import {
   isObfuscatedExistingUserSignUp,
   recordAuthEmailCooldown,
 } from '../lib/authEmailRateLimit';
+import {
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  DEFAULT_TIMEZONE,
+  normalizeNotificationPreferences,
+  resolveProfileSettings,
+  type PersistedProfileSettingsSnapshot,
+} from '../lib/profileSettings';
 import { User, UserRole } from '../types';
 
 interface AuthContextType {
@@ -17,6 +24,8 @@ interface AuthContextType {
   session: Session | null;
   supabaseUser: SupabaseUser | null;
   profile: DbProfile | null;
+  profileStatus: 'idle' | 'loading' | 'loaded' | 'missing' | 'error';
+  profileError: string | null;
   user: User;
   isAuthenticated: boolean;
   isCloudMode: boolean;
@@ -69,6 +78,8 @@ interface AuthContextType {
   // Session Refresh & Token Management
   refreshSession: () => Promise<{ success: boolean; error?: string }>;
   checkAndRefreshSession: () => Promise<Session | null>;
+  refreshProfile: () => Promise<{ success: boolean; error?: string }>;
+  applyProfileSnapshot: (snapshot: Partial<PersistedProfileSettingsSnapshot>) => void;
 
   // Admin Server-Side Role Promotion (Calls Express backend proxy)
   promoteUser: (targetUserId: string, newRole: UserRole) => Promise<{ success: boolean; error?: string }>;
@@ -93,6 +104,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [session, setSession] = useState<Session | null>(null);
   const [supabaseUser, setSupabaseUser] = useState<SupabaseUser | null>(null);
   const [profile, setProfile] = useState<DbProfile | null>(null);
+  const [profileStatus, setProfileStatus] = useState<'idle' | 'loading' | 'loaded' | 'missing' | 'error'>('idle');
+  const [profileError, setProfileError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isRecoveryMode, setIsRecoveryMode] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -115,28 +128,113 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isCloudMode, setIsCloudMode] = useState<boolean>(() => configured);
 
   // Current active demo user when in demo mode
-  const [demoUser, setDemoUser] = useState<User>(() => {
+  const [demoUser, setDemoUserState] = useState<User>(() => {
     const saved = localStorage.getItem('tradesync_active_demo_user');
-    return saved ? JSON.parse(saved) : DEFAULT_DEMO_USER;
+    const base = saved ? JSON.parse(saved) : DEFAULT_DEMO_USER;
+    return {
+      ...base,
+      timezone: base.timezone || DEFAULT_TIMEZONE,
+      notificationPreferences: normalizeNotificationPreferences(
+        base.notificationPreferences,
+        DEFAULT_NOTIFICATION_PREFERENCES
+      ),
+    };
   });
 
-  // Fetch user profile from Supabase
-  const fetchProfile = async (userId: string) => {
+  const setDemoUser = (next: User | ((prev: User) => User)) => {
+    setDemoUserState((prev) => {
+      const resolved = typeof next === 'function' ? next(prev) : next;
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('tradesync_active_demo_user', JSON.stringify(resolved));
+      }
+      return resolved;
+    });
+  };
+
+  // Fetch user profile + persisted metadata from backend /api/v1/profile/me with Supabase fallback
+  const fetchProfile = async (
+    userId: string,
+    accessToken?: string
+  ): Promise<{
+    profile: DbProfile | null;
+    status: 'loaded' | 'missing' | 'error';
+    error: string | null;
+  }> => {
+    // 1. Prefer authenticated backend /api/v1/profile/me so both public.profiles and live auth.users metadata are returned
+    if (accessToken && typeof fetch === 'function') {
+      try {
+        const res = await fetch('/api/v1/profile/me', {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        const json = await res.json().catch(() => null);
+        if (res.ok && json?.success && json?.profile) {
+          const srv = json.profile;
+          const mapped: DbProfile = {
+            id: srv.id || userId,
+            email: srv.email || '',
+            full_name: srv.fullName ?? '',
+            avatar_url: srv.avatarUrl,
+            role: srv.role || 'trader',
+            status: srv.status || 'active',
+            phone: srv.phone ?? '',
+            timezone: srv.timezone || DEFAULT_TIMEZONE,
+            notification_preferences: normalizeNotificationPreferences(
+              srv.notificationPreferences,
+              DEFAULT_NOTIFICATION_PREFERENCES
+            ),
+            created_at: srv.createdAt || new Date().toISOString(),
+            updated_at: srv.updatedAt || new Date().toISOString(),
+          };
+          return { profile: mapped, status: 'loaded', error: null };
+        }
+        if (
+          res.status === 404 ||
+          json?.code === 'PROFILE_NOT_FOUND' ||
+          (res.status === 403 && typeof json?.error === 'string' && json.error.includes('No active user profile found'))
+        ) {
+          return {
+            profile: null,
+            status: 'missing',
+            error: json?.error || 'Profile record not found in public.profiles.',
+          };
+        }
+      } catch {
+        // Fall through to direct PostgREST public.profiles query if backend route is unreachable
+      }
+    }
+
+    // 2. Direct Supabase PostgREST query fallback (respects RLS)
     try {
       const { data, error } = await supabase
         .from('profiles')
         .select('*')
         .eq('id', userId)
-        .single();
+        .maybeSingle();
 
       if (error) {
         console.warn('Could not fetch Supabase profile:', error.message);
-        return null;
+        const isMissing = error.code === 'PGRST116';
+        return {
+          profile: null,
+          status: isMissing ? 'missing' : 'error',
+          error: error.message,
+        };
       }
-      return data as DbProfile;
-    } catch (err) {
+      if (!data) {
+        return {
+          profile: null,
+          status: 'missing',
+          error: 'Profile record not found in public.profiles.',
+        };
+      }
+      return { profile: data as DbProfile, status: 'loaded', error: null };
+    } catch (err: any) {
       console.error('Error fetching profile:', err);
-      return null;
+      return {
+        profile: null,
+        status: 'error',
+        error: err?.message || 'Error fetching profile',
+      };
     }
   };
 
@@ -155,6 +253,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         applySessionState(nextSession);
         if (!nextSession && reason === 'invalidated') {
           setProfile(null);
+          setProfileStatus('idle');
+          setProfileError(null);
         }
       },
     });
@@ -208,13 +308,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           localStorage.setItem('tradesync_mode', 'cloud');
         }
         setIsCloudMode(true);
-        const userProfile = await fetchProfile(newSession.user.id);
-        if (isMounted && authVersionRef.current === versionAtEvent && userProfile) {
-          setProfile(userProfile);
+        setProfileStatus('loading');
+        const result = await fetchProfile(newSession.user.id, newSession.access_token);
+        if (isMounted && authVersionRef.current === versionAtEvent) {
+          setProfile(result.profile);
+          setProfileStatus(result.status);
+          setProfileError(result.error);
         }
       } else {
         applySessionState(null);
         setProfile(null);
+        setProfileStatus('idle');
+        setProfileError(null);
         if (event === 'SIGNED_OUT') {
           setIsCloudMode(configured);
           setDemoSandboxActive(false);
@@ -251,13 +356,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (typeof localStorage !== 'undefined') {
             localStorage.setItem('tradesync_mode', 'cloud');
           }
-          const userProfile = await fetchProfile(initialSession.user.id);
-          if (isMounted && authVersionRef.current === startVersion && userProfile) {
-            setProfile(userProfile);
+          setProfileStatus('loading');
+          const result = await fetchProfile(initialSession.user.id, initialSession.access_token);
+          if (isMounted && authVersionRef.current === startVersion) {
+            setProfile(result.profile);
+            setProfileStatus(result.status);
+            setProfileError(result.error);
           }
         } else {
           applySessionState(null);
           setProfile(null);
+          setProfileStatus('idle');
+          setProfileError(null);
         }
       })
       .catch((err: any) => {
@@ -265,6 +375,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (isMounted && authVersionRef.current === startVersion) {
           applySessionState(null);
           setProfile(null);
+          setProfileStatus('error');
+          setProfileError(err?.message || 'Failed to restore session');
         }
       })
       .finally(() => {
@@ -353,10 +465,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         // Fetch / poll for profile creation only when an active authenticated session exists
         setTimeout(async () => {
           if (authVersionRef.current !== versionAtSignUp) return;
-          const p = await fetchProfile(data.user!.id);
-          if (p && authVersionRef.current === versionAtSignUp) {
-            setProfile(p);
-            setIsCloudMode(true);
+          const res = await fetchProfile(data.user!.id, data.session?.access_token);
+          if (authVersionRef.current === versionAtSignUp) {
+            setProfile(res.profile);
+            setProfileStatus(res.status);
+            setProfileError(res.error);
+            if (res.profile) setIsCloudMode(true);
           }
         }, 1000);
 
@@ -534,9 +648,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         localStorage.setItem('tradesync_mode', 'cloud');
       }
 
-      const userProfile = await fetchProfile(data.user.id);
-      if (authVersionRef.current === versionAtSignIn && userProfile) {
-        setProfile(userProfile);
+      setProfileStatus('loading');
+      const profRes = await fetchProfile(data.user.id, data.session.access_token);
+      if (authVersionRef.current === versionAtSignIn) {
+        setProfile(profRes.profile);
+        setProfileStatus(profRes.status);
+        setProfileError(profRes.error);
       }
 
       return { success: true };
@@ -562,6 +679,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } finally {
       applySessionState(null);
       setProfile(null);
+      setProfileStatus('idle');
+      setProfileError(null);
       setIsRecoveryMode(false);
       setDemoSandboxActive(false);
       setIsCloudMode(configured);
@@ -732,6 +851,77 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return null;
   };
 
+  // Explicitly reload authoritative profile & preferences from backend / Supabase
+  const refreshProfile = async (): Promise<{ success: boolean; error?: string }> => {
+    if (!configured) {
+      return { success: true };
+    }
+    const activeSession = await checkAndRefreshSession();
+    const userId = activeSession?.user?.id || activeSessionRef.current?.user?.id;
+    const token = activeSession?.access_token;
+    if (!userId || !token) {
+      return { success: false, error: 'No active authentication session found.' };
+    }
+    setProfileStatus('loading');
+    const result = await fetchProfile(userId, token);
+    setProfile(result.profile);
+    setProfileStatus(result.status);
+    setProfileError(result.error);
+    return {
+      success: result.status === 'loaded',
+      error: result.error || undefined,
+    };
+  };
+
+  // Apply confirmed persisted profile/settings snapshot back into AuthContext state
+  const applyProfileSnapshot = (snapshot: Partial<PersistedProfileSettingsSnapshot>) => {
+    if (!snapshot) return;
+    setProfile((prev) => {
+      const base: DbProfile = prev || {
+        id: snapshot.id || supabaseUser?.id || session?.user?.id || '',
+        email: snapshot.email || supabaseUser?.email || session?.user?.email || '',
+        role: (snapshot.role || 'trader') as DbProfile['role'],
+        status: (snapshot.status || 'active') as DbProfile['status'],
+        created_at: snapshot.createdAt || new Date().toISOString(),
+        updated_at: snapshot.updatedAt || new Date().toISOString(),
+      };
+      return {
+        ...base,
+        full_name: snapshot.fullName !== undefined ? snapshot.fullName : base.full_name,
+        phone: snapshot.phone !== undefined ? snapshot.phone : base.phone,
+        avatar_url: snapshot.avatarUrl !== undefined ? snapshot.avatarUrl : base.avatar_url,
+        timezone: snapshot.timezone !== undefined ? snapshot.timezone : base.timezone,
+        notification_preferences:
+          snapshot.notificationPreferences !== undefined
+            ? normalizeNotificationPreferences(snapshot.notificationPreferences, DEFAULT_NOTIFICATION_PREFERENCES)
+            : base.notification_preferences,
+        updated_at: snapshot.updatedAt || new Date().toISOString(),
+      };
+    });
+    setProfileStatus('loaded');
+    setProfileError(null);
+    setSupabaseUser((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        user_metadata: {
+          ...(prev.user_metadata || {}),
+          ...(snapshot.fullName !== undefined ? { full_name: snapshot.fullName } : {}),
+          ...(snapshot.phone !== undefined ? { phone: snapshot.phone } : {}),
+          ...(snapshot.timezone !== undefined ? { timezone: snapshot.timezone } : {}),
+          ...(snapshot.notificationPreferences !== undefined
+            ? {
+                notification_preferences: normalizeNotificationPreferences(
+                  snapshot.notificationPreferences,
+                  DEFAULT_NOTIFICATION_PREFERENCES
+                ),
+              }
+            : {}),
+        },
+      };
+    });
+  };
+
   // Promote user via server-side secure Express endpoint
   const promoteUser = async (targetUserId: string, newRole: UserRole) => {
     // Ensure token is non-expired before making backend call
@@ -784,18 +974,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     ? 'admin'
     : (profile?.role || 'trader');
 
+  const resolvedMeta = supabaseUser?.user_metadata || session?.user?.user_metadata;
+  const resolvedProfileSettings = resolveProfileSettings({
+    profileRow: profile,
+    userMetadata: resolvedMeta,
+    fallbackEmail: profile?.email || supabaseUser?.email || session?.user?.email || '',
+  });
+
   // Synthesize active User entity for the application:
-  // When logged in via Supabase, always use the real Supabase user identity.
+  // When logged in via Supabase, always use the real Supabase user identity + persisted profile & settings.
   const activeUser: User = isUserAuthenticated
     ? {
         id: profile?.id || supabaseUser?.id || session?.user.id || '',
         email: profile?.email || supabaseUser?.email || session?.user.email || '',
         fullName:
-          profile?.full_name ||
-          (supabaseUser?.user_metadata?.full_name as string) ||
-          (session?.user?.user_metadata?.full_name as string) ||
-          supabaseUser?.email?.split('@')[0] ||
-          session?.user?.email?.split('@')[0] ||
+          resolvedProfileSettings.fullName ||
           (isProjectOwnerOrAdmin ? 'Super Admin' : 'Cloud Trader'),
         role: resolvedRole,
         status: profile?.status || 'active',
@@ -804,8 +997,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           supabaseUser?.created_at ||
           session?.user?.created_at ||
           new Date().toISOString(),
-        avatarUrl: profile?.avatar_url,
-        phone: profile?.phone,
+        avatarUrl: resolvedProfileSettings.avatarUrl,
+        phone: resolvedProfileSettings.phone,
+        timezone: resolvedProfileSettings.timezone,
+        notificationPreferences: resolvedProfileSettings.notificationPreferences,
       }
     : demoUser;
 
@@ -815,6 +1010,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         session,
         supabaseUser,
         profile,
+        profileStatus,
+        profileError,
         user: activeUser,
         isAuthenticated: isUserAuthenticated,
         isCloudMode: isUserAuthenticated || isCloudMode,
@@ -835,6 +1032,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setDemoUser,
         refreshSession,
         checkAndRefreshSession,
+        refreshProfile,
+        applyProfileSnapshot,
         promoteUser,
       }}
     >

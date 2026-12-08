@@ -29,6 +29,7 @@ import {
 import { registerDay2Routes } from './day2Routes.ts';
 import { registerBrokerRoutes } from './brokerRoutes.ts';
 import { registerMentorStudentRoutes } from './mentorStudentRoutes.ts';
+import { registerProfileRoutes } from './profileRoutes.ts';
 import { parseStrictNonNegativeBalance } from '../lib/accountValidation.ts';
 import {
   filterAndScrubSyncLogsForStudent,
@@ -7761,6 +7762,13 @@ export function createApiApp(deps?: ApiAppDependencies) {
   registerDay2Routes(sharedRouteCtx);
   registerBrokerRoutes(sharedRouteCtx);
   registerMentorStudentRoutes(sharedRouteCtx);
+  registerProfileRoutes({
+    registerRoute,
+    authenticateSupabaseCaller,
+    getServiceRoleClient,
+    supabaseUrl,
+    publishableKey,
+  });
 
   return app;
 }

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   User,
   Shield,
@@ -7,36 +7,260 @@ import {
   Lock,
   Save,
   CheckCircle2,
+  AlertCircle,
+  AlertTriangle,
   Cloud,
+  Loader2,
+  RotateCcw,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../contexts/AuthContext';
+import {
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  DEFAULT_TIMEZONE,
+  SUPPORTED_TIMEZONES,
+  areNotificationPreferencesEqual,
+  normalizeNotificationPreferences,
+} from '../../lib/profileSettings';
 
 export const AccountSettingsView: React.FC = () => {
   const { currentUser, updateCurrentUserProfile, setIsAuthModalOpen } = useApp();
-  const { isCloudMode } = useAuth();
+  const { isCloudMode, profileStatus, profileError, refreshProfile } = useAuth();
 
-  // Profile Form State
-  const [fullName, setFullName] = useState(currentUser.fullName);
-  const [email] = useState(currentUser.email);
-  const [phone, setPhone] = useState(currentUser.phone || '+1 (555) 389-1024');
-  const [timezone, setTimezone] = useState('UTC+0 (London / GMT)');
+  const persistedFullName = currentUser.fullName || '';
+  const persistedPhone = currentUser.phone ?? '';
+  const persistedTimezone = currentUser.timezone || DEFAULT_TIMEZONE;
+  const persistedNotifPrefs = useMemo(
+    () =>
+      normalizeNotificationPreferences(
+        currentUser.notificationPreferences,
+        DEFAULT_NOTIFICATION_PREFERENCES
+      ),
+    [currentUser.notificationPreferences]
+  );
 
-  // Notification Preferences
-  const [notifTradeExecute, setNotifTradeExecute] = useState(true);
-  const [notifErrorAlert, setNotifErrorAlert] = useState(true);
-  const [notifDailyDigest, setNotifDailyDigest] = useState(false);
+  // Profile Form Draft State
+  const [fullName, setFullName] = useState(persistedFullName);
+  const [phone, setPhone] = useState(persistedPhone);
+  const [timezone, setTimezone] = useState(persistedTimezone);
 
-  const [saveSuccess, setSaveSuccess] = useState(false);
+  // Notification Preferences Draft State
+  const [notifTradeExecute, setNotifTradeExecute] = useState(
+    persistedNotifPrefs.tradeExecutionAlerts
+  );
+  const [notifErrorAlert, setNotifErrorAlert] = useState(
+    persistedNotifPrefs.terminalConnectionAlerts
+  );
+  const [notifDailyDigest, setNotifDailyDigest] = useState(
+    persistedNotifPrefs.dailyPerformanceDigest
+  );
 
-  const handleProfileSubmit = (e: React.FormEvent) => {
+  // Save & Feedback States (kept strictly separate from optimistic local drafts)
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [profileSaveFeedback, setProfileSaveFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+
+  const [isSavingNotifs, setIsSavingNotifs] = useState(false);
+  const [notifSaveFeedback, setNotifSaveFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+
+  const [isRetryingLoad, setIsRetryingLoad] = useState(false);
+
+  const isProfileDirty =
+    fullName !== persistedFullName ||
+    phone !== persistedPhone ||
+    timezone !== persistedTimezone;
+
+  const isNotifDirty = !areNotificationPreferencesEqual(
+    {
+      tradeExecutionAlerts: notifTradeExecute,
+      terminalConnectionAlerts: notifErrorAlert,
+      dailyPerformanceDigest: notifDailyDigest,
+    },
+    persistedNotifPrefs
+  );
+
+  const lastUserIdRef = useRef<string>(currentUser.id);
+  const isProfileDirtyRef = useRef<boolean>(false);
+  const isNotifDirtyRef = useRef<boolean>(false);
+  isProfileDirtyRef.current = isProfileDirty;
+  isNotifDirtyRef.current = isNotifDirty;
+
+  // Hydrate / sync form drafts from persisted authenticated account state.
+  // Never overwrite active unsaved user edits during background polling, but ALWAYS reset on user change.
+  useEffect(() => {
+    const userChanged = lastUserIdRef.current !== currentUser.id;
+    lastUserIdRef.current = currentUser.id;
+
+    if (userChanged) {
+      setFullName(persistedFullName);
+      setPhone(persistedPhone);
+      setTimezone(persistedTimezone);
+      setNotifTradeExecute(persistedNotifPrefs.tradeExecutionAlerts);
+      setNotifErrorAlert(persistedNotifPrefs.terminalConnectionAlerts);
+      setNotifDailyDigest(persistedNotifPrefs.dailyPerformanceDigest);
+      setProfileSaveFeedback(null);
+      setNotifSaveFeedback(null);
+      return;
+    }
+
+    if (!isProfileDirtyRef.current) {
+      setFullName(persistedFullName);
+      setPhone(persistedPhone);
+      setTimezone(persistedTimezone);
+    }
+
+    if (!isNotifDirtyRef.current) {
+      setNotifTradeExecute(persistedNotifPrefs.tradeExecutionAlerts);
+      setNotifErrorAlert(persistedNotifPrefs.terminalConnectionAlerts);
+      setNotifDailyDigest(persistedNotifPrefs.dailyPerformanceDigest);
+    }
+  }, [
+    currentUser.id,
+    persistedFullName,
+    persistedPhone,
+    persistedTimezone,
+    persistedNotifPrefs,
+  ]);
+
+  // Refresh latest persisted profile & notification preferences on view mount in Cloud Mode
+  useEffect(() => {
+    if (isCloudMode) {
+      void refreshProfile();
+    }
+  }, [isCloudMode, currentUser.id]);
+
+  const timezoneOptions = useMemo(() => {
+    if (!persistedTimezone || SUPPORTED_TIMEZONES.includes(persistedTimezone as any)) {
+      return [...SUPPORTED_TIMEZONES];
+    }
+    return [persistedTimezone, ...SUPPORTED_TIMEZONES];
+  }, [persistedTimezone]);
+
+  const handleRetryProfileLoad = async () => {
+    setIsRetryingLoad(true);
+    try {
+      await refreshProfile();
+    } finally {
+      setIsRetryingLoad(false);
+    }
+  };
+
+  const handleResetProfileDraft = () => {
+    setFullName(persistedFullName);
+    setPhone(persistedPhone);
+    setTimezone(persistedTimezone);
+    setProfileSaveFeedback(null);
+  };
+
+  const handleResetNotifDraft = () => {
+    setNotifTradeExecute(persistedNotifPrefs.tradeExecutionAlerts);
+    setNotifErrorAlert(persistedNotifPrefs.terminalConnectionAlerts);
+    setNotifDailyDigest(persistedNotifPrefs.dailyPerformanceDigest);
+    setNotifSaveFeedback(null);
+  };
+
+  const handleProfileSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    updateCurrentUserProfile({
-      fullName,
-      phone
-    });
-    setSaveSuccess(true);
-    setTimeout(() => setSaveSuccess(false), 3000);
+    const trimmedName = fullName.trim();
+    if (trimmedName.length < 2) {
+      setProfileSaveFeedback({
+        type: 'error',
+        message: 'Full legal name must be at least 2 characters.',
+      });
+      return;
+    }
+
+    setIsSavingProfile(true);
+    setProfileSaveFeedback(null);
+
+    try {
+      const result = await updateCurrentUserProfile({
+        fullName: trimmedName,
+        phone: phone.trim(),
+        timezone,
+      });
+
+      if (!result.success) {
+        setProfileSaveFeedback({
+          type: 'error',
+          message:
+            result.error ||
+            result.message ||
+            'Could not persist profile changes. Unsaved edits have not been committed.',
+        });
+        return;
+      }
+
+      setFullName(result.user?.fullName ?? trimmedName);
+      setPhone(result.user?.phone ?? phone.trim());
+      setTimezone(result.user?.timezone ?? timezone);
+      setProfileSaveFeedback({
+        type: 'success',
+        message: isCloudMode
+          ? 'Profile changes saved to your account'
+          : 'Profile changes saved to preview workspace',
+      });
+    } catch (err: any) {
+      setProfileSaveFeedback({
+        type: 'error',
+        message: err?.message || 'Unexpected error saving profile changes.',
+      });
+    } finally {
+      setIsSavingProfile(false);
+    }
+  };
+
+  const handleNotificationPrefsSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSavingNotifs(true);
+    setNotifSaveFeedback(null);
+
+    try {
+      const result = await updateCurrentUserProfile({
+        notificationPreferences: {
+          tradeExecutionAlerts: notifTradeExecute,
+          terminalConnectionAlerts: notifErrorAlert,
+          dailyPerformanceDigest: notifDailyDigest,
+        },
+      });
+
+      if (!result.success) {
+        setNotifSaveFeedback({
+          type: 'error',
+          message:
+            result.error ||
+            result.message ||
+            'Could not save notification preferences. Local toggles remain unsaved.',
+        });
+        return;
+      }
+
+      const savedPrefs = normalizeNotificationPreferences(
+        result.user?.notificationPreferences,
+        persistedNotifPrefs
+      );
+      setNotifTradeExecute(savedPrefs.tradeExecutionAlerts);
+      setNotifErrorAlert(savedPrefs.terminalConnectionAlerts);
+      setNotifDailyDigest(savedPrefs.dailyPerformanceDigest);
+      setNotifSaveFeedback({
+        type: 'success',
+        message: isCloudMode
+          ? 'Notification preferences saved to your account'
+          : 'Notification preferences saved to preview workspace',
+      });
+    } catch (err: any) {
+      setNotifSaveFeedback({
+        type: 'error',
+        message: err?.message || 'Unexpected error saving notification preferences.',
+      });
+    } finally {
+      setIsSavingNotifs(false);
+    }
   };
 
   return (
@@ -53,6 +277,39 @@ export const AccountSettingsView: React.FC = () => {
           Manage your profile, Supabase session authentication, notification settings, and MT5 bridge terminal credentials.
         </p>
       </div>
+
+      {/* Missing / Error Profile Diagnostic Notice */}
+      {isCloudMode && (profileStatus === 'missing' || profileStatus === 'error') && (
+        <div className="rounded-xl border border-amber-700/60 bg-amber-950/40 p-4 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-amber-200">
+            <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold">
+                {profileStatus === 'missing'
+                  ? 'Account Profile Record Missing'
+                  : 'Unable to Load Persisted Profile'}
+              </p>
+              <p className="text-[11px] text-amber-200/80 mt-0.5">
+                {profileError ||
+                  'Your stored profile record could not be retrieved from the server. Retry before saving changes.'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={isRetryingLoad}
+            onClick={handleRetryProfileLoad}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-600/60 bg-amber-900/50 hover:bg-amber-800/60 px-3 py-1.5 text-xs font-semibold text-amber-100 disabled:opacity-50 shrink-0"
+          >
+            {isRetryingLoad ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <RotateCcw className="h-3.5 w-3.5" />
+            )}
+            <span>Retry Load</span>
+          </button>
+        </div>
+      )}
 
       {/* Supabase Cloud Persistence & Role Security Card */}
       <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-5 shadow-sm space-y-4">
@@ -101,17 +358,29 @@ export const AccountSettingsView: React.FC = () => {
 
       {/* Profile Details Section */}
       <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-5 shadow-sm space-y-4">
-        <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
           <div className="flex items-center gap-2">
             <User className="h-4 w-4 text-sky-400" />
             <h3 className="text-sm font-semibold text-slate-100">Personal Profile</h3>
+            {isProfileDirty && (
+              <span className="rounded border border-amber-700/70 bg-amber-950/60 px-2 py-0.5 text-[10px] font-mono text-amber-300">
+                Unsaved changes
+              </span>
+            )}
           </div>
-          {saveSuccess && (
+          {profileSaveFeedback?.type === 'success' && (
             <span className="text-xs text-emerald-400 flex items-center gap-1 font-mono">
-              <CheckCircle2 className="h-3.5 w-3.5" /> Changes saved locally
+              <CheckCircle2 className="h-3.5 w-3.5" /> {profileSaveFeedback.message}
             </span>
           )}
         </div>
+
+        {profileSaveFeedback?.type === 'error' && (
+          <div className="rounded-lg border border-rose-800/70 bg-rose-950/50 px-3.5 py-2.5 text-xs text-rose-200 flex items-start gap-2">
+            <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+            <span>{profileSaveFeedback.message}</span>
+          </div>
+        )}
 
         <form onSubmit={handleProfileSubmit} className="space-y-3.5 text-xs">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -121,7 +390,10 @@ export const AccountSettingsView: React.FC = () => {
                 type="text"
                 required
                 value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
+                onChange={(e) => {
+                  setFullName(e.target.value);
+                  if (profileSaveFeedback) setProfileSaveFeedback(null);
+                }}
                 className="w-full rounded-lg border border-slate-750 bg-slate-950 p-2 text-slate-200 focus:border-sky-500 focus:outline-none"
               />
             </div>
@@ -130,7 +402,7 @@ export const AccountSettingsView: React.FC = () => {
               <input
                 type="email"
                 disabled
-                value={email}
+                value={currentUser.email}
                 className="w-full rounded-lg border border-slate-800 bg-slate-900/60 p-2 text-slate-400 cursor-not-allowed font-mono"
               />
               <span className="text-[10px] text-slate-500 mt-0.5 block">
@@ -145,7 +417,11 @@ export const AccountSettingsView: React.FC = () => {
               <input
                 type="text"
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
+                onChange={(e) => {
+                  setPhone(e.target.value);
+                  if (profileSaveFeedback) setProfileSaveFeedback(null);
+                }}
+                placeholder="+1 (555) 000-0000"
                 className="w-full rounded-lg border border-slate-750 bg-slate-950 p-2 text-slate-200 focus:border-sky-500 focus:outline-none font-mono"
               />
             </div>
@@ -153,25 +429,49 @@ export const AccountSettingsView: React.FC = () => {
               <label className="block text-slate-400 font-medium mb-1">Platform Timezone</label>
               <select
                 value={timezone}
-                onChange={(e) => setTimezone(e.target.value)}
+                onChange={(e) => {
+                  setTimezone(e.target.value);
+                  if (profileSaveFeedback) setProfileSaveFeedback(null);
+                }}
                 className="w-full rounded-lg border border-slate-750 bg-slate-950 p-2 text-slate-200 focus:border-sky-500 focus:outline-none"
               >
-                <option value="UTC+0 (London / GMT)">UTC+0 (London / GMT)</option>
-                <option value="UTC+1 (Frankfurt / CET)">UTC+1 (Frankfurt / CET)</option>
-                <option value="UTC-5 (New York / EST)">UTC-5 (New York / EST)</option>
-                <option value="UTC+8 (Singapore / HK)">UTC+8 (Singapore / HK)</option>
-                <option value="UTC+3 (Cyprus / Broker MT5 Server)">UTC+3 (Cyprus / Broker MT5 Server)</option>
+                {timezoneOptions.map((tz) => (
+                  <option key={tz} value={tz}>
+                    {tz}
+                  </option>
+                ))}
               </select>
             </div>
           </div>
 
-          <div className="flex justify-end pt-2 border-t border-slate-800">
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-800">
+            {isProfileDirty && (
+              <button
+                type="button"
+                disabled={isSavingProfile}
+                onClick={handleResetProfileDraft}
+                className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 hover:bg-slate-800 px-3 py-2 font-medium text-slate-300 transition-colors disabled:opacity-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Discard</span>
+              </button>
+            )}
             <button
               type="submit"
-              className="flex items-center gap-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 px-4 py-2 font-semibold text-white transition-colors"
+              disabled={isSavingProfile || !isProfileDirty}
+              className="flex items-center gap-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed px-4 py-2 font-semibold text-white transition-colors"
             >
-              <Save className="h-3.5 w-3.5" />
-              <span>Save Profile</span>
+              {isSavingProfile ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span>Saving...</span>
+                </>
+              ) : (
+                <>
+                  <Save className="h-3.5 w-3.5" />
+                  <span>Save Profile</span>
+                </>
+              )}
             </button>
           </div>
         </form>
@@ -237,18 +537,43 @@ export const AccountSettingsView: React.FC = () => {
       </div>
 
       {/* Notification Preferences */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-5 shadow-sm space-y-4">
-        <div className="flex items-center gap-2 border-b border-slate-800 pb-3">
-          <Bell className="h-4 w-4 text-sky-400" />
-          <h3 className="text-sm font-semibold text-slate-100">Event Notifications</h3>
+      <form
+        onSubmit={handleNotificationPrefsSubmit}
+        className="rounded-xl border border-slate-800 bg-slate-900/90 p-5 shadow-sm space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+          <div className="flex items-center gap-2">
+            <Bell className="h-4 w-4 text-sky-400" />
+            <h3 className="text-sm font-semibold text-slate-100">Event Notifications</h3>
+            {isNotifDirty && (
+              <span className="rounded border border-amber-700/70 bg-amber-950/60 px-2 py-0.5 text-[10px] font-mono text-amber-300">
+                Unsaved changes
+              </span>
+            )}
+          </div>
+          {notifSaveFeedback?.type === 'success' && (
+            <span className="text-xs text-emerald-400 flex items-center gap-1 font-mono">
+              <CheckCircle2 className="h-3.5 w-3.5" /> {notifSaveFeedback.message}
+            </span>
+          )}
         </div>
+
+        {notifSaveFeedback?.type === 'error' && (
+          <div className="rounded-lg border border-rose-800/70 bg-rose-950/50 px-3.5 py-2.5 text-xs text-rose-200 flex items-start gap-2">
+            <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+            <span>{notifSaveFeedback.message}</span>
+          </div>
+        )}
 
         <div className="space-y-3 text-xs">
           <label className="flex items-start gap-3 cursor-pointer">
             <input
               type="checkbox"
               checked={notifTradeExecute}
-              onChange={(e) => setNotifTradeExecute(e.target.checked)}
+              onChange={(e) => {
+                setNotifTradeExecute(e.target.checked);
+                if (notifSaveFeedback) setNotifSaveFeedback(null);
+              }}
               className="mt-0.5 rounded border-slate-700 bg-slate-950 text-sky-600 focus:ring-0"
             />
             <div>
@@ -263,11 +588,14 @@ export const AccountSettingsView: React.FC = () => {
             <input
               type="checkbox"
               checked={notifErrorAlert}
-              onChange={(e) => setNotifErrorAlert(e.target.checked)}
+              onChange={(e) => {
+                setNotifErrorAlert(e.target.checked);
+                if (notifSaveFeedback) setNotifSaveFeedback(null);
+              }}
               className="mt-0.5 rounded border-slate-700 bg-slate-950 text-sky-600 focus:ring-0"
             />
             <div>
-              <span className="font-medium text-slate-200">Terminal Connection & Risk Warnings</span>
+              <span className="font-medium text-slate-200">Terminal Connection &amp; Risk Warnings</span>
               <p className="text-slate-400 text-[11px]">
                 Notify immediately if terminal heartbeat drops, margin utilization reaches 80%, or slippage guard triggers.
               </p>
@@ -278,7 +606,10 @@ export const AccountSettingsView: React.FC = () => {
             <input
               type="checkbox"
               checked={notifDailyDigest}
-              onChange={(e) => setNotifDailyDigest(e.target.checked)}
+              onChange={(e) => {
+                setNotifDailyDigest(e.target.checked);
+                if (notifSaveFeedback) setNotifSaveFeedback(null);
+              }}
               className="mt-0.5 rounded border-slate-700 bg-slate-950 text-sky-600 focus:ring-0"
             />
             <div>
@@ -289,7 +620,38 @@ export const AccountSettingsView: React.FC = () => {
             </div>
           </label>
         </div>
-      </div>
+
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-800 text-xs">
+          {isNotifDirty && (
+            <button
+              type="button"
+              disabled={isSavingNotifs}
+              onClick={handleResetNotifDraft}
+              className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 hover:bg-slate-800 px-3 py-2 font-medium text-slate-300 transition-colors disabled:opacity-50"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Discard</span>
+            </button>
+          )}
+          <button
+            type="submit"
+            disabled={isSavingNotifs || !isNotifDirty}
+            className="flex items-center gap-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed px-4 py-2 font-semibold text-white transition-colors"
+          >
+            {isSavingNotifs ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <span>Saving...</span>
+              </>
+            ) : (
+              <>
+                <Save className="h-3.5 w-3.5" />
+                <span>Save Notification Preferences</span>
+              </>
+            )}
+          </button>
+        </div>
+      </form>
     </div>
   );
 };
