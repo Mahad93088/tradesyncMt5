@@ -122,6 +122,7 @@ export class BridgeStore {
   private instructions = new Map<string, BridgeInstruction>();
   private idempotencyIndex = new Map<string, string>();
   private tradeMappings = new Map<string, TradeMapping>();
+  private processedChildDealKeys = new Set<string>();
 
   private constructor() {
     // No mock or hardcoded demo terminals pre-seeded.
@@ -1438,6 +1439,7 @@ export class BridgeStore {
               status: 'EXECUTED',
               child_remaining_lots: nextRemaining,
               partial_close_count: nextPartialCount,
+              ...(childTicketStr ? { child_trade_ticket: childTicketStr } : {}),
               updated_at: new Date().toISOString(),
             };
             let { error: partialMapErr } = await supabaseClient
@@ -1451,6 +1453,7 @@ export class BridgeStore {
                 .from('trade_mappings')
                 .update({
                   status: 'EXECUTED',
+                  ...(childTicketStr ? { child_trade_ticket: childTicketStr } : {}),
                   updated_at: new Date().toISOString(),
                 })
                 .eq('parent_trade_ticket', String(inst.parentTicket))
@@ -1471,6 +1474,7 @@ export class BridgeStore {
               status: 'CLOSED',
               child_remaining_lots: 0,
               partial_close_count: nextPartialCount,
+              ...(childTicketStr ? { child_trade_ticket: childTicketStr } : {}),
               updated_at: new Date().toISOString(),
             };
             let { error: closeMapErr } = await supabaseClient
@@ -1484,6 +1488,7 @@ export class BridgeStore {
                 .from('trade_mappings')
                 .update({
                   status: 'CLOSED',
+                  ...(childTicketStr ? { child_trade_ticket: childTicketStr } : {}),
                   updated_at: new Date().toISOString(),
                 })
                 .eq('parent_trade_ticket', String(inst.parentTicket))
@@ -1506,6 +1511,7 @@ export class BridgeStore {
             .update({
               latency_ms: ack.executionLatencyMs || 0,
               error_message: ack.status === 'EXECUTED' ? null : (ack.brokerErrorMessage || 'SL/TP modify failed'),
+              ...(ack.status === 'EXECUTED' && childTicketStr ? { child_trade_ticket: childTicketStr } : {}),
               updated_at: new Date().toISOString(),
             })
             .eq('parent_trade_ticket', String(inst.parentTicket))
@@ -1693,6 +1699,214 @@ export class BridgeStore {
     } catch {
       // Non-fatal in pre-Migration-08 or legacy test mocks
     }
+  }
+
+  /**
+   * Persist child-initiated manual closures and SL/TP exits into public.trades and trade_mappings.
+   * Handles both FULL and PARTIAL child exits idempotently without inventing P&L.
+   */
+  public async recordChildTradeDeal(
+    params: {
+      accountId: string;
+      ticket: string;
+      positionId?: string;
+      dealTicket?: string;
+      closeType?: string;
+      closeReason?: string;
+      closedLots?: number;
+      remainingLots?: number;
+      closePrice?: number;
+      realizedProfit: number;
+      commission?: number;
+      swap?: number;
+    },
+    supabaseClient?: SupabaseClient
+  ): Promise<{ updatedTrade: boolean; updatedMapping: boolean; duplicate?: boolean; closeType: 'PARTIAL' | 'FULL' }> {
+    const dealKey = params.dealTicket ? `${params.accountId}:${String(params.dealTicket).trim()}` : '';
+    const isPartial =
+      String(params.closeType || '').toUpperCase() === 'PARTIAL' &&
+      params.remainingLots != null &&
+      Number.isFinite(Number(params.remainingLots)) &&
+      Number(params.remainingLots) > 1e-6;
+    const normalizedCloseType: 'PARTIAL' | 'FULL' = isPartial ? 'PARTIAL' : 'FULL';
+
+    if (dealKey && this.processedChildDealKeys.has(dealKey)) {
+      return { updatedTrade: false, updatedMapping: false, duplicate: true, closeType: normalizedCloseType };
+    }
+
+    if (!supabaseClient || typeof (supabaseClient as any).from !== 'function') {
+      return { updatedTrade: false, updatedMapping: false, closeType: normalizedCloseType };
+    }
+
+    const nowIso = new Date().toISOString();
+    const candidateTickets = Array.from(
+      new Set(
+        [params.ticket, params.positionId]
+          .filter((v): v is string => Boolean(v && String(v).trim() !== '' && String(v).trim() !== '0'))
+          .map((v) => String(v).trim())
+      )
+    );
+
+    let updatedTrade = false;
+    let updatedMapping = false;
+
+    try {
+      // 1. Update matching child trade row in public.trades
+      for (const candidate of candidateTickets) {
+        const { data: existingTrade } = await supabaseClient
+          .from('trades')
+          .select('id, status')
+          .eq('account_id', params.accountId)
+          .eq('ticket', candidate)
+          .maybeSingle();
+
+        if (!existingTrade?.id) continue;
+
+        if (isPartial) {
+          const remLots = Number(params.remainingLots);
+          const { error: partErr } = await supabaseClient
+            .from('trades')
+            .update({
+              volume: remLots,
+              status: 'OPEN',
+              updated_at: nowIso,
+            })
+            .eq('id', existingTrade.id);
+
+          if (partErr && isMissingSchemaColumnError(partErr)) {
+            await supabaseClient
+              .from('trades')
+              .update({ volume: remLots, status: 'OPEN' })
+              .eq('id', existingTrade.id);
+          }
+          updatedTrade = true;
+          break;
+        } else {
+          const tradePatch: Record<string, any> = {
+            status: 'CLOSED',
+            profit: params.realizedProfit,
+            is_realized: true,
+            close_time: nowIso,
+            execution_status: 'CLOSED',
+            updated_at: nowIso,
+          };
+          if (params.closePrice != null && Number.isFinite(Number(params.closePrice))) {
+            tradePatch.close_price = Number(params.closePrice);
+          }
+          if (params.commission != null && Number.isFinite(Number(params.commission))) {
+            tradePatch.commission = Number(params.commission);
+          }
+          if (params.swap != null && Number.isFinite(Number(params.swap))) {
+            tradePatch.swap = Number(params.swap);
+          }
+
+          const { error: updErr } = await supabaseClient
+            .from('trades')
+            .update(tradePatch)
+            .eq('id', existingTrade.id);
+
+          if (updErr && isMissingSchemaColumnError(updErr)) {
+            const { execution_status: _es, updated_at: _ua, is_realized: _ir, ...legacyPatch } = tradePatch;
+            await supabaseClient.from('trades').update(legacyPatch).eq('id', existingTrade.id);
+          }
+          updatedTrade = true;
+          break;
+        }
+      }
+
+      // 2. Update matching trade_mappings row(s) for this child account
+      for (const candidate of candidateTickets) {
+        const { data: mapRows } = await supabaseClient
+          .from('trade_mappings')
+          .select('id, status, partial_close_count, parent_trade_ticket')
+          .eq('child_account_id', params.accountId)
+          .eq('child_trade_ticket', candidate);
+
+        if (!Array.isArray(mapRows) || mapRows.length === 0) continue;
+
+        for (const mapRow of mapRows) {
+          if (mapRow.status === 'CLOSED') continue;
+
+          if (isPartial) {
+            const remLots = Number(params.remainingLots);
+            const nextPartialCount = (Number(mapRow.partial_close_count) || 0) + 1;
+            const partMapPatch = {
+              status: 'EXECUTED',
+              child_remaining_lots: remLots,
+              partial_close_count: nextPartialCount,
+              updated_at: nowIso,
+            };
+            const { error: pmErr } = await supabaseClient
+              .from('trade_mappings')
+              .update(partMapPatch)
+              .eq('id', mapRow.id);
+            if (pmErr && isMissingSchemaColumnError(pmErr)) {
+              await supabaseClient
+                .from('trade_mappings')
+                .update({ status: 'EXECUTED', updated_at: nowIso })
+                .eq('id', mapRow.id);
+            }
+            updatedMapping = true;
+          } else {
+            const fullMapPatch: Record<string, any> = {
+              status: 'CLOSED',
+              child_remaining_lots: 0,
+              child_profit_usd: params.realizedProfit,
+              close_time: nowIso,
+              updated_at: nowIso,
+            };
+            if (params.closePrice != null && Number.isFinite(Number(params.closePrice))) {
+              fullMapPatch.close_price = Number(params.closePrice);
+            }
+            const { error: fmErr } = await supabaseClient
+              .from('trade_mappings')
+              .update(fullMapPatch)
+              .eq('id', mapRow.id);
+            if (fmErr && isMissingSchemaColumnError(fmErr)) {
+              const { child_remaining_lots: _crl, ...legacyMapPatch } = fullMapPatch;
+              await supabaseClient.from('trade_mappings').update(legacyMapPatch).eq('id', mapRow.id);
+            }
+            updatedMapping = true;
+
+            if (mapRow.parent_trade_ticket) {
+              const l1Key = `${mapRow.parent_trade_ticket}_${params.accountId}`;
+              const l1Map = this.tradeMappings.get(l1Key);
+              if (l1Map) {
+                l1Map.status = 'CLOSED';
+                l1Map.closeTime = nowIso;
+                l1Map.childProfitUSD = params.realizedProfit;
+              }
+            }
+          }
+        }
+
+        if (updatedMapping) break;
+      }
+
+      if (dealKey) {
+        if (this.processedChildDealKeys.size >= 5000) {
+          this.processedChildDealKeys.clear();
+        }
+        this.processedChildDealKeys.add(dealKey);
+      }
+
+      const reasonLabel = params.closeReason ? String(params.closeReason).trim() : 'MT5_DEAL';
+      await this.addSyncLog(
+        {
+          eventType: isPartial ? 'BRIDGE_CHILD_TRADE_PARTIAL_CLOSE' : 'BRIDGE_CHILD_TRADE_CLOSED',
+          level: 'info',
+          details: isPartial
+            ? `Child trade #${params.ticket} partial exit (${reasonLabel}): ${params.closedLots ?? '?'} lots closed, ${params.remainingLots} lots remaining, realized ${params.realizedProfit.toFixed(2)}.`
+            : `Child trade #${params.ticket} closed (${reasonLabel}) — realized P&L ${params.realizedProfit.toFixed(2)}.`,
+          ticket: params.ticket,
+        },
+        supabaseClient
+      );
+    } catch {
+      // Non-fatal in legacy schemas
+    }
+
+    return { updatedTrade, updatedMapping, closeType: normalizedCloseType };
   }
 
   private async syncChildAckToTradesTable(

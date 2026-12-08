@@ -655,7 +655,10 @@ async function runPhase1SecurityAndPersistenceTests() {
 
     // Priority 3 Receiver EA reliability safeguards present
     assert.ok(receiverSrc.includes('FindProcessedInstructionIndex'), 'Receiver must deduplicate processed instructions');
-    assert.ok(receiverSrc.includes('CountChildPositionsByParentTicket'), 'Receiver must guard against duplicate OPEN positions');
+    assert.ok(
+      receiverSrc.includes('FindMappingIndexByParent(parentTicket)') && receiverSrc.includes('DUPLICATE OPEN GUARD'),
+      'Receiver must guard against duplicate OPEN positions via internal mapping'
+    );
     assert.ok(receiverSrc.includes('FlushPendingAcks'), 'Receiver must flush queued ACKs in OnTimer');
     assert.ok(receiverSrc.includes('EnqueuePendingAck'), 'Receiver must enqueue retryable ACKs on transient failure');
     assert.ok(receiverSrc.includes('EscapeJsonString'), 'Receiver must escape JSON payload strings');

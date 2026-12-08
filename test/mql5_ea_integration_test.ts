@@ -275,7 +275,7 @@ async function runTests() {
   assert.strictEqual(bOnInitBody.includes('HistoryDealsTotal'), false, 'Broadcaster OnInit must not backfill historical deals');
   assert.strictEqual(bOnInitBody.includes('HistorySelect'), false, 'Broadcaster OnInit must not replay deal history');
 
-  // Receiver requirements
+  // Receiver requirements (including 4 Receiver EA defect fixes)
   assert.ok(receiverSrc.includes('ACCOUNT_TRADE_MODE_DEMO'));
   assert.ok(receiverSrc.includes('#define RECEIVER_HEARTBEAT_INTERVAL_SEC 30'));
   assert.ok(receiverSrc.includes('BuildSymbolSpecsJson()'));
@@ -292,7 +292,57 @@ async function runTests() {
   assert.strictEqual(receiverSrc.includes('ORDER_TYPE_BUY_LIMIT'), false);
   assert.strictEqual(receiverSrc.includes('lots = minLot'), false);
 
-  console.log('[PASS] 1. Static MQL5 syntax balance, demo-only guards, symbolSpecs, partial close & reconnect persistence verified.');
+  // Defect 1: Child manual closure & SL/TP exit detection via OnTradeTransaction -> /events/trade-deal
+  assert.ok(receiverSrc.includes('void OnTradeTransaction('), 'Receiver must implement OnTradeTransaction');
+  assert.ok(receiverSrc.includes('TRADE_TRANSACTION_DEAL_ADD'));
+  assert.ok(receiverSrc.includes('DEAL_ENTRY_OUT') && receiverSrc.includes('DEAL_ENTRY_OUT_BY'));
+  assert.ok(receiverSrc.includes('DEAL_REASON_SL') && receiverSrc.includes('DEAL_REASON_TP') && receiverSrc.includes('DEAL_REASON_CLIENT'));
+  assert.ok(receiverSrc.includes('HasEaEntryDealInPositionHistory'));
+  assert.ok(receiverSrc.includes('RegisterParentCloseSuppression'));
+  assert.ok(receiverSrc.includes('ConsumeParentCloseSuppression'));
+  assert.ok(receiverSrc.includes('/api/v1/bridge/events/trade-deal'));
+  assert.ok(receiverSrc.includes('FlushPendingTradeDeals()'));
+
+  // Defect 2: CLOSE must never blindly ACK EXECUTED on !PositionSelectByTicket(childTicket)
+  assert.strictEqual(
+    receiverSrc.includes('Position already closed or not found'),
+    false,
+    'Receiver CLOSE must not blindly mark EXECUTED when PositionSelectByTicket fails'
+  );
+  assert.ok(receiverSrc.includes('VerifyClosedPositionInHistory'));
+  assert.ok(receiverSrc.includes('HistorySelectByPosition'));
+  assert.ok(receiverSrc.includes('Child position not found in open positions or verified broker deal history'));
+
+  // Defect 3: MODIFY must resolve child position via mapping fallback even when childTicket > 0
+  assert.ok(receiverSrc.includes('ResolveChildPositionForAction(childTicket, parentTicket, resolvedTicket'));
+  const modifySection = receiverSrc.slice(receiverSrc.indexOf('else if(action == "MODIFY")'));
+  assert.ok(
+    modifySection.includes('ResolveChildPositionForAction(childTicket, parentTicket'),
+    'MODIFY must invoke ResolveChildPositionForAction unconditionally'
+  );
+
+  // Defect 4: No parent ticket numbers in child-visible MT5 comments; durable internal mapping instead
+  assert.strictEqual(
+    receiverSrc.includes('ExtractParentTicketFromComment'),
+    false,
+    'Receiver must not store or correlate parentTicket via MT5 comments'
+  );
+  assert.strictEqual(
+    receiverSrc.includes('StringFormat("TS#%I64u", parentTicket)'),
+    false,
+    'Receiver must not format TS#<parentTicket> into child MT5 comment'
+  );
+  assert.strictEqual(
+    receiverSrc.includes('" TS#" + IntegerToString(parentTicket)'),
+    false,
+    'Receiver must not append TS#<parentTicket> into child MT5 comment'
+  );
+  assert.ok(receiverSrc.includes('BuildSafeChildOrderComment()'));
+  assert.ok(receiverSrc.includes('LoadMappingsFromDisk()'));
+  assert.ok(receiverSrc.includes('PersistMappingsToDisk()'));
+  assert.ok(receiverSrc.includes('tradesync_mappings_'));
+
+  console.log('[PASS] 1. Static MQL5 syntax balance, demo-only guards, symbolSpecs, partial close, reconnect persistence & 4 Receiver EA defect fixes verified.');
 
   // -------------------------------------------------------------------------
   // 2. End-to-End Backend API Contract Simulation Using Exact EA JSON Formats
@@ -744,7 +794,177 @@ async function runTests() {
     assert.strictEqual(rejectedMapRow?.status, 'REJECTED_MARGIN');
     assert.strictEqual(rejectedMapRow?.error_message, 'No money');
 
-    console.log('[PASS] 2. End-to-end Broadcaster & Receiver JSON contracts (heartbeat, modify, partial/full close, pending-order block, volume limit, broker reject ACK, reconnect ACK) verified.');
+    // 2e. Child SL/TP Full Exit reported via POST /api/v1/bridge/events/trade-deal (Defect 1)
+    const slOpenRes = await fetch(`${baseUrl}/api/v1/bridge/events/trade-open`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Terminal-Token': parentToken, 'X-Account-Number': '880011' },
+      body: JSON.stringify({
+        account_number: '880011',
+        ticket: '500010',
+        symbol: 'EURUSD',
+        type: 'BUY',
+        lots: 1.00,
+        openPrice: 1.10000,
+        sl: 1.09500,
+        tp: 1.11000,
+        eventTimestamp: new Date(Date.now() + 14_000).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+        eventSeq: 1795430000010,
+      }),
+    });
+    assert.strictEqual(slOpenRes.status, 200);
+    const slInst = (await (await fetch(`${baseUrl}/api/v1/bridge/instructions/pending`, {
+      headers: { 'X-Terminal-Token': childToken, 'X-Account-Number': '880022' },
+    })).json()).instructions[0];
+    assert.strictEqual((await fetch(`${baseUrl}/api/v1/bridge/instructions/ack`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Terminal-Token': childToken, 'X-Account-Number': '880022' },
+      body: JSON.stringify({
+        account_number: '880022',
+        instructionId: slInst.instructionId,
+        status: 'EXECUTED',
+        childTicket: '990010',
+        fillPrice: 1.10000,
+        executedLots: 0.50,
+      }),
+    })).status, 200);
+
+    // Child hits SL on MT5 -> Receiver OnTradeTransaction posts to /api/v1/bridge/events/trade-deal
+    const childSlDealRes = await fetch(`${baseUrl}/api/v1/bridge/events/trade-deal`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Terminal-Token': childToken, 'X-Account-Number': '880022' },
+      body: JSON.stringify({
+        account_number: '880022',
+        ticket: '990010',
+        positionId: '990010',
+        dealTicket: '330010',
+        symbol: 'EURUSD',
+        closeType: 'FULL',
+        closeReason: 'SL',
+        closedLots: 0.5,
+        remainingLots: 0,
+        closePrice: 1.09500,
+        realizedProfit: -250.00,
+        commission: -3.50,
+        swap: 0.00,
+        eventTimestamp: new Date(Date.now() + 15_000).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+      }),
+    });
+    assert.strictEqual(childSlDealRes.status, 200);
+    const childSlDealJson: any = await childSlDealRes.json();
+    assert.strictEqual(childSlDealJson.closeType, 'FULL');
+
+    const slTradeRow = state.trades.find((t) => t.account_id === childAccId && t.ticket === '990010');
+    const slMapRow = state.trade_mappings.find((m) => m.parent_trade_ticket === '500010');
+    assert.strictEqual(slTradeRow?.status, 'CLOSED');
+    assert.strictEqual(slTradeRow?.profit, -250);
+    assert.strictEqual(slTradeRow?.is_realized, true);
+    assert.strictEqual(slTradeRow?.close_price, 1.095);
+    assert.strictEqual(slMapRow?.status, 'CLOSED');
+    assert.strictEqual(slMapRow?.child_remaining_lots, 0);
+    assert.strictEqual(slMapRow?.child_profit_usd, -250);
+
+    // Duplicate delivery of same child dealTicket is idempotent
+    const childSlDupRes = await fetch(`${baseUrl}/api/v1/bridge/events/trade-deal`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Terminal-Token': childToken, 'X-Account-Number': '880022' },
+      body: JSON.stringify({
+        account_number: '880022',
+        ticket: '990010',
+        positionId: '990010',
+        dealTicket: '330010',
+        closeType: 'FULL',
+        closeReason: 'SL',
+        closedLots: 0.5,
+        remainingLots: 0,
+        closePrice: 1.09500,
+        realizedProfit: -250.00,
+      }),
+    });
+    assert.strictEqual(childSlDupRes.status, 200);
+    assert.strictEqual((await childSlDupRes.json() as any).duplicate, true);
+
+    // 2f. Child Manual Partial Close followed by Manual Full Close via /api/v1/bridge/events/trade-deal
+    const manOpenRes = await fetch(`${baseUrl}/api/v1/bridge/events/trade-open`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Terminal-Token': parentToken, 'X-Account-Number': '880011' },
+      body: JSON.stringify({
+        account_number: '880011',
+        ticket: '500011',
+        symbol: 'EURUSD',
+        type: 'SELL',
+        lots: 1.00,
+        openPrice: 1.10000,
+        eventTimestamp: new Date(Date.now() + 16_000).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+        eventSeq: 1795430000011,
+      }),
+    });
+    assert.strictEqual(manOpenRes.status, 200);
+    const manInst = (await (await fetch(`${baseUrl}/api/v1/bridge/instructions/pending`, {
+      headers: { 'X-Terminal-Token': childToken, 'X-Account-Number': '880022' },
+    })).json()).instructions[0];
+    await fetch(`${baseUrl}/api/v1/bridge/instructions/ack`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Terminal-Token': childToken, 'X-Account-Number': '880022' },
+      body: JSON.stringify({
+        account_number: '880022',
+        instructionId: manInst.instructionId,
+        status: 'EXECUTED',
+        childTicket: '990011',
+        fillPrice: 1.10000,
+        executedLots: 0.50,
+      }),
+    });
+
+    const childPartialDealRes = await fetch(`${baseUrl}/api/v1/bridge/events/trade-deal`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Terminal-Token': childToken, 'X-Account-Number': '880022' },
+      body: JSON.stringify({
+        account_number: '880022',
+        ticket: '990011',
+        positionId: '990011',
+        dealTicket: '330011',
+        symbol: 'EURUSD',
+        closeType: 'PARTIAL',
+        closeReason: 'MANUAL_CLIENT',
+        closedLots: 0.20,
+        remainingLots: 0.30,
+        closePrice: 1.09800,
+        realizedProfit: 40.00,
+      }),
+    });
+    assert.strictEqual(childPartialDealRes.status, 200);
+    assert.strictEqual((await childPartialDealRes.json() as any).closeType, 'PARTIAL');
+
+    const manTradePartial = state.trades.find((t) => t.account_id === childAccId && t.ticket === '990011');
+    const manMapPartial = state.trade_mappings.find((m) => m.parent_trade_ticket === '500011');
+    assert.strictEqual(manTradePartial?.status, 'OPEN', 'Manual child partial close must keep trade OPEN');
+    assert.strictEqual(manTradePartial?.volume, 0.30, 'Manual child partial close must update remaining volume');
+    assert.strictEqual(manMapPartial?.status, 'EXECUTED', 'Manual child partial close must keep mapping EXECUTED');
+    assert.strictEqual(manMapPartial?.child_remaining_lots, 0.30);
+
+    const childFinalManualRes = await fetch(`${baseUrl}/api/v1/bridge/events/trade-deal`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Terminal-Token': childToken, 'X-Account-Number': '880022' },
+      body: JSON.stringify({
+        account_number: '880022',
+        ticket: '990011',
+        positionId: '990011',
+        dealTicket: '330012',
+        symbol: 'EURUSD',
+        closeType: 'FULL',
+        closeReason: 'MANUAL_CLIENT',
+        closedLots: 0.30,
+        remainingLots: 0.00,
+        closePrice: 1.09700,
+        realizedProfit: 90.00,
+      }),
+    });
+    assert.strictEqual(childFinalManualRes.status, 200);
+    assert.strictEqual(manTradePartial?.status, 'CLOSED');
+    assert.strictEqual(manMapPartial?.status, 'CLOSED');
+    assert.strictEqual(manMapPartial?.child_remaining_lots, 0);
+
+    console.log('[PASS] 2. End-to-end Broadcaster & Receiver JSON contracts (heartbeat, modify, partial/full close, child SL/TP & manual exits, pending-order block, volume limit, broker reject ACK, reconnect ACK) verified.');
     console.log('\nALL MQL5 EA INTEGRATION & CONTRACT TESTS PASSED (2/2 groups).');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

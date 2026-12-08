@@ -32,6 +32,11 @@ input bool     InpVerboseLogs       = true;                            // Output
 #define ACK_RETRY_DELAY_SEC             2
 #define RECEIVER_HEARTBEAT_INTERVAL_SEC 30
 #define MAX_SYMBOL_SPECS                24
+#define MAX_LOCAL_MAPPINGS              512
+#define MAX_PROCESSED_DEALS             1024
+#define MAX_PENDING_TRADE_DEALS         64
+#define MAX_SUPPRESSED_PARENT_CLOSES    32
+#define PARENT_CLOSE_SUPPRESS_SEC       20
 
 struct ProcessedInstructionRecord
 {
@@ -70,6 +75,33 @@ struct PendingAckRecord
    datetime nextRetryAt;
 };
 
+struct ParentChildMappingRecord
+{
+   ulong    parentTicket;
+   ulong    childTicket;
+   long     positionId;
+   string   symbol;
+   double   remainingLots;
+   bool     isOpen;
+   datetime updatedAt;
+};
+
+struct PendingTradeDealRecord
+{
+   string   dealKey;
+   string   payload;
+   string   eventTag;
+   int      attempts;
+   datetime nextRetryAt;
+};
+
+struct SuppressedParentCloseRecord
+{
+   ulong    positionId;
+   double   volume;
+   datetime expiresAt;
+};
+
 //--- Global Variables
 CTrade   g_Trade;
 bool     g_IsPollInFlight = false;
@@ -78,9 +110,14 @@ datetime g_LastPollErrorLog = 0;
 int      g_LastPollErrorCode = 0;
 datetime g_LastHeartbeat = 0;
 
-ProcessedInstructionRecord g_ProcessedCache[];
-int      g_ProcessedWriteIdx = 0;
-PendingAckRecord           g_PendingAcks[];
+ProcessedInstructionRecord  g_ProcessedCache[];
+int                         g_ProcessedWriteIdx = 0;
+PendingAckRecord            g_PendingAcks[];
+ParentChildMappingRecord    g_LocalMappings[];
+ulong                       g_ProcessedDeals[];
+int                         g_ProcessedDealsCount = 0;
+PendingTradeDealRecord      g_PendingTradeDeals[];
+SuppressedParentCloseRecord g_SuppressedParentCloses[];
 
 //+------------------------------------------------------------------+
 //| Expert initialization function                                   |
@@ -144,8 +181,14 @@ int OnInit()
    g_Trade.SetDeviationInPoints(InpMaxSlippagePoints);
    g_Trade.SetTypeFilling(ORDER_FILLING_FOK);
 
-   // Load persisted processed-instruction cache before polling (survives restart/reconnect)
+   ArrayResize(g_ProcessedDeals, MAX_PROCESSED_DEALS);
+   g_ProcessedDealsCount = 0;
+   ArrayResize(g_PendingTradeDeals, 0);
+   ArrayResize(g_SuppressedParentCloses, 0);
+
+   // Load persisted processed-instruction cache and internal parent-child mappings before polling
    LoadProcessedCacheFromDisk();
+   LoadMappingsFromDisk();
 
    // Configure millisecond polling timer
    if(!EventSetMillisecondTimer(InpPollingIntervalMs))
@@ -167,6 +210,7 @@ int OnInit()
 void OnDeinit(const int reason)
 {
    EventKillTimer();
+   PersistMappingsToDisk();
    PrintFormat("[TradeSync Receiver] Deinitialized (reason: %d)", reason);
 }
 
@@ -179,6 +223,7 @@ void OnTimer()
 
    g_IsPollInFlight = true;
    FlushPendingAcks();
+   FlushPendingTradeDeals();
    PollAndExecuteInstructions();
 
    datetime now = TimeLocal();
@@ -188,6 +233,97 @@ void OnTimer()
    }
 
    g_IsPollInFlight = false;
+}
+
+//+------------------------------------------------------------------+
+//| Trade Transaction Handler: Detect child manual closes & SL/TP    |
+//| Syncs authoritative realized exits to /bridge/events/trade-deal  |
+//+------------------------------------------------------------------+
+void OnTradeTransaction(const MqlTradeTransaction& trans,
+                        const MqlTradeRequest& request,
+                        const MqlTradeResult& result)
+{
+   if(!EnsureDemoAccount("OnTradeTransaction")) return;
+
+   if(trans.type != TRADE_TRANSACTION_DEAL_ADD) return;
+
+   ulong dealTicket = trans.deal;
+   if(dealTicket == 0) return;
+
+   if(IsDealProcessed(dealTicket)) return;
+
+   if(!HistoryDealSelect(dealTicket)) return;
+
+   long   dealEntry  = HistoryDealGetInteger(dealTicket, DEAL_ENTRY);
+   long   dealType   = HistoryDealGetInteger(dealTicket, DEAL_TYPE);
+   ulong  magic      = (ulong)HistoryDealGetInteger(dealTicket, DEAL_MAGIC);
+   ulong  position   = (ulong)HistoryDealGetInteger(dealTicket, DEAL_POSITION_ID);
+   long   dealReason = HistoryDealGetInteger(dealTicket, DEAL_REASON);
+   string symbol     = HistoryDealGetString(dealTicket, DEAL_SYMBOL);
+   double volume     = HistoryDealGetDouble(dealTicket, DEAL_VOLUME);
+   double price      = HistoryDealGetDouble(dealTicket, DEAL_PRICE);
+   double dealProfit = HistoryDealGetDouble(dealTicket, DEAL_PROFIT);
+   double dealComm   = HistoryDealGetDouble(dealTicket, DEAL_COMMISSION);
+   double dealSwap   = HistoryDealGetDouble(dealTicket, DEAL_SWAP);
+
+   // Process only exit deals (manual close, SL, TP, stop-out, etc.)
+   if(dealEntry != DEAL_ENTRY_OUT && dealEntry != DEAL_ENTRY_OUT_BY) return;
+   if(dealType != DEAL_TYPE_BUY && dealType != DEAL_TYPE_SELL) return;
+   if(position == 0 || StringLen(symbol) == 0 || volume <= 0.0) return;
+
+   // Verify ownership: EA exit deals carry InpMagicNumber, while manual/SL/TP exits
+   // may carry DEAL_MAGIC == 0 so we verify via local mapping or entry deal magic.
+   int mapIdx = FindMappingIndexByChildOrPos(position);
+   bool isOwned = (magic == InpMagicNumber) ||
+                  (mapIdx >= 0) ||
+                  HasEaEntryDealInPositionHistory((long)position);
+   if(!isOwned) return;
+
+   // Skip deals originating from a parent-instructed CLOSE executed by this EA
+   if(ConsumeParentCloseSuppression(position, volume))
+   {
+      MarkDealProcessed(dealTicket);
+      return;
+   }
+
+   MarkDealProcessed(dealTicket);
+
+   // Determine whether position remains open (partial exit) or is fully closed
+   double remainingLots = 0.0;
+   if(SelectOpenPositionByTicketOrId(position, (long)position))
+   {
+      double rem = PositionGetDouble(POSITION_VOLUME);
+      if(rem > 0.00001)
+      {
+         remainingLots = rem;
+      }
+   }
+
+   string closeType = (remainingLots > 0.00001) ? "PARTIAL" : "FULL";
+   string closeReason = MapDealReasonToString(dealReason);
+
+   ulong ticketToReport = position;
+   if(mapIdx >= 0)
+   {
+      if(g_LocalMappings[mapIdx].childTicket > 0)
+      {
+         ticketToReport = g_LocalMappings[mapIdx].childTicket;
+      }
+      g_LocalMappings[mapIdx].remainingLots = remainingLots;
+      g_LocalMappings[mapIdx].isOpen = (remainingLots > 0.00001);
+      g_LocalMappings[mapIdx].updatedAt = TimeLocal();
+      PersistMappingsToDisk();
+   }
+
+   if(InpVerboseLogs)
+   {
+      PrintFormat("[TradeSync Receiver] Child %s EXIT detected (%s): Deal #%I64u Pos #%I64u %s %.2f lots @ %.5f (Rem: %.2f, Profit: %.2f)",
+                  closeType, closeReason, dealTicket, position, symbol, volume, price, remainingLots, dealProfit);
+   }
+
+   SendChildTradeDealEvent(ticketToReport, position, dealTicket,
+                           symbol, closeType, closeReason, volume, remainingLots,
+                           price, dealProfit, dealComm, dealSwap);
 }
 
 //+------------------------------------------------------------------+
@@ -547,105 +683,538 @@ bool HasJsonKey(string json, string key)
 }
 
 //+------------------------------------------------------------------+
-//| Extract exact numeric parent ticket from position comment tag    |
-//| Parses full digits following TS# or M# until non-digit delimiter  |
-//| Returns 0 if no valid numeric parent ticket tag is found         |
+//| Build clean child-visible MT5 comment (never exposes parent ID)  |
 //+------------------------------------------------------------------+
-ulong ExtractParentTicketFromComment(string comment)
+string BuildSafeChildOrderComment()
 {
-   if(StringLen(comment) < 4) return 0;
+   string c = InpComment;
+   StringTrimLeft(c);
+   StringTrimRight(c);
 
-   int tagPos = StringFind(comment, "TS#");
-   int tagLen = 3;
-   if(tagPos < 0)
+   int tsPos = StringFind(c, "TS#");
+   if(tsPos >= 0)
    {
-      tagPos = StringFind(comment, "M#");
-      tagLen = 2;
+      c = StringSubstr(c, 0, tsPos);
+      StringTrimRight(c);
    }
-   if(tagPos < 0) return 0;
-
-   int start = tagPos + tagLen;
-   int totalLen = StringLen(comment);
-   if(start >= totalLen) return 0;
-
-   string digits = "";
-   for(int i = start; i < totalLen; i++)
+   int mPos = StringFind(c, "M#");
+   if(mPos >= 0)
    {
-      ushort c = StringGetCharacter(comment, i);
-      if(c >= '0' && c <= '9')
-      {
-         digits += ShortToString(c);
-      }
-      else
-      {
-         break; // Non-digit delimiter (space, comma, etc.)
-      }
+      c = StringSubstr(c, 0, mPos);
+      StringTrimRight(c);
    }
 
-   if(StringLen(digits) == 0) return 0;
-   return (ulong)StringToInteger(digits);
+   if(StringLen(c) == 0) c = "TradeSync Copy";
+   if(StringLen(c) > 31) c = StringSubstr(c, 0, 31);
+   return c;
 }
 
 //+------------------------------------------------------------------+
-//| Helper: Unambiguously find child position matching parent ticket |
-//| Compares exact numeric ulong equality (ticket 123 != 1234/12345) |
-//| Returns 0 if not found OR if multiple positions match (ambiguous)|
+//| Deal deduplication helpers for OnTradeTransaction                |
 //+------------------------------------------------------------------+
-int CountChildPositionsByParentTicket(ulong parentTicket, ulong &firstMatchedTicket)
+bool IsDealProcessed(ulong dealTicket)
+{
+   for(int i = 0; i < g_ProcessedDealsCount; i++)
+   {
+      if(g_ProcessedDeals[i] == dealTicket) return true;
+   }
+   return false;
+}
+
+void MarkDealProcessed(ulong dealTicket)
+{
+   if(dealTicket == 0 || IsDealProcessed(dealTicket)) return;
+   if(g_ProcessedDealsCount >= ArraySize(g_ProcessedDeals))
+   {
+      int half = g_ProcessedDealsCount / 2;
+      for(int i = 0; i < half; i++)
+      {
+         g_ProcessedDeals[i] = g_ProcessedDeals[i + half];
+      }
+      g_ProcessedDealsCount = half;
+   }
+   g_ProcessedDeals[g_ProcessedDealsCount++] = dealTicket;
+}
+
+//+------------------------------------------------------------------+
+//| Suppress duplicate exit events for synchronous/async EA closes   |
+//+------------------------------------------------------------------+
+void RegisterParentCloseSuppression(ulong positionId, double volume)
+{
+   if(positionId == 0) return;
+   datetime now = TimeLocal();
+   int count = ArraySize(g_SuppressedParentCloses);
+   for(int i = count - 1; i >= 0; i--)
+   {
+      if(g_SuppressedParentCloses[i].expiresAt < now)
+      {
+         int last = ArraySize(g_SuppressedParentCloses) - 1;
+         if(i != last) g_SuppressedParentCloses[i] = g_SuppressedParentCloses[last];
+         ArrayResize(g_SuppressedParentCloses, last);
+      }
+   }
+
+   count = ArraySize(g_SuppressedParentCloses);
+   if(count >= MAX_SUPPRESSED_PARENT_CLOSES)
+   {
+      for(int k = 1; k < count; k++) g_SuppressedParentCloses[k - 1] = g_SuppressedParentCloses[k];
+      count = MAX_SUPPRESSED_PARENT_CLOSES - 1;
+      ArrayResize(g_SuppressedParentCloses, count);
+   }
+
+   ArrayResize(g_SuppressedParentCloses, count + 1);
+   g_SuppressedParentCloses[count].positionId = positionId;
+   g_SuppressedParentCloses[count].volume     = volume;
+   g_SuppressedParentCloses[count].expiresAt  = now + PARENT_CLOSE_SUPPRESS_SEC;
+}
+
+bool ConsumeParentCloseSuppression(ulong positionId, double volume)
+{
+   datetime now = TimeLocal();
+   int count = ArraySize(g_SuppressedParentCloses);
+   for(int i = 0; i < count; i++)
+   {
+      if(g_SuppressedParentCloses[i].expiresAt < now) continue;
+      if(g_SuppressedParentCloses[i].positionId == positionId &&
+         (g_SuppressedParentCloses[i].volume <= 0.0 || MathAbs(g_SuppressedParentCloses[i].volume - volume) < 1e-4))
+      {
+         int last = count - 1;
+         if(i != last) g_SuppressedParentCloses[i] = g_SuppressedParentCloses[last];
+         ArrayResize(g_SuppressedParentCloses, last);
+         return true;
+      }
+   }
+   return false;
+}
+
+void ClearParentCloseSuppression(ulong positionId)
+{
+   int count = ArraySize(g_SuppressedParentCloses);
+   for(int i = count - 1; i >= 0; i--)
+   {
+      if(g_SuppressedParentCloses[i].positionId == positionId)
+      {
+         int last = ArraySize(g_SuppressedParentCloses) - 1;
+         if(i != last) g_SuppressedParentCloses[i] = g_SuppressedParentCloses[last];
+         ArrayResize(g_SuppressedParentCloses, last);
+      }
+   }
+}
+
+string MapDealReasonToString(long dealReason)
+{
+   if(dealReason == DEAL_REASON_SL)     return "SL";
+   if(dealReason == DEAL_REASON_TP)     return "TP";
+   if(dealReason == DEAL_REASON_SO)     return "STOP_OUT";
+   if(dealReason == DEAL_REASON_CLIENT) return "MANUAL_CLIENT";
+   if(dealReason == DEAL_REASON_MOBILE) return "MANUAL_MOBILE";
+   if(dealReason == DEAL_REASON_WEB)    return "MANUAL_WEB";
+   if(dealReason == DEAL_REASON_EXPERT) return "EXPERT";
+   return "OTHER";
+}
+
+//+------------------------------------------------------------------+
+//| Internal Parent-Child Mapping Store (replaces MT5 comments)      |
+//+------------------------------------------------------------------+
+int FindMappingIndexByParent(ulong parentTicket)
+{
+   if(parentTicket == 0) return -1;
+   int count = ArraySize(g_LocalMappings);
+   for(int i = 0; i < count; i++)
+   {
+      if(g_LocalMappings[i].parentTicket == parentTicket) return i;
+   }
+   return -1;
+}
+
+int FindMappingIndexByChildOrPos(ulong childOrPosId)
+{
+   if(childOrPosId == 0) return -1;
+   int count = ArraySize(g_LocalMappings);
+   int closedFallbackIdx = -1;
+   for(int i = 0; i < count; i++)
+   {
+      bool matches = (g_LocalMappings[i].childTicket == childOrPosId) ||
+                     (g_LocalMappings[i].positionId > 0 && (ulong)g_LocalMappings[i].positionId == childOrPosId);
+      if(matches)
+      {
+         if(g_LocalMappings[i].isOpen) return i;
+         closedFallbackIdx = i;
+      }
+   }
+   return closedFallbackIdx;
+}
+
+void UpsertLocalMapping(ulong parentTicket, ulong childTicket, long positionId, string symbol, double remainingLots, bool isOpen)
+{
+   int idx = (parentTicket > 0) ? FindMappingIndexByParent(parentTicket) : -1;
+   if(idx < 0 && childTicket > 0) idx = FindMappingIndexByChildOrPos(childTicket);
+   if(idx < 0 && positionId > 0) idx = FindMappingIndexByChildOrPos((ulong)positionId);
+
+   if(idx < 0)
+   {
+      int count = ArraySize(g_LocalMappings);
+      if(count >= MAX_LOCAL_MAPPINGS)
+      {
+         // Prefer evicting the oldest closed mapping so active positions remain tracked
+         int evictIdx = 0;
+         datetime oldestTime = g_LocalMappings[0].updatedAt;
+         bool foundClosed = !g_LocalMappings[0].isOpen;
+         for(int i = 1; i < count; i++)
+         {
+            if(!g_LocalMappings[i].isOpen)
+            {
+               if(!foundClosed || g_LocalMappings[i].updatedAt < oldestTime)
+               {
+                  foundClosed = true;
+                  oldestTime = g_LocalMappings[i].updatedAt;
+                  evictIdx = i;
+               }
+            }
+            else if(!foundClosed && g_LocalMappings[i].updatedAt < oldestTime)
+            {
+               oldestTime = g_LocalMappings[i].updatedAt;
+               evictIdx = i;
+            }
+         }
+         int last = count - 1;
+         if(evictIdx != last) g_LocalMappings[evictIdx] = g_LocalMappings[last];
+         ArrayResize(g_LocalMappings, last);
+         count = last;
+      }
+      ArrayResize(g_LocalMappings, count + 1);
+      idx = count;
+      g_LocalMappings[idx].parentTicket = 0;
+      g_LocalMappings[idx].childTicket  = 0;
+      g_LocalMappings[idx].positionId   = 0;
+      g_LocalMappings[idx].symbol       = "";
+   }
+
+   if(parentTicket > 0) g_LocalMappings[idx].parentTicket = parentTicket;
+   if(childTicket > 0)  g_LocalMappings[idx].childTicket  = childTicket;
+   if(positionId > 0)   g_LocalMappings[idx].positionId   = positionId;
+   if(StringLen(symbol) > 0) g_LocalMappings[idx].symbol  = symbol;
+   g_LocalMappings[idx].remainingLots = remainingLots;
+   g_LocalMappings[idx].isOpen        = isOpen;
+   g_LocalMappings[idx].updatedAt     = TimeLocal();
+
+   PersistMappingsToDisk();
+}
+
+//+------------------------------------------------------------------+
+//| Helper: Select unique open EA position by POSITION_IDENTIFIER    |
+//+------------------------------------------------------------------+
+int CountOpenPositionsByIdentifier(long posId, ulong &firstMatchedTicket)
 {
    firstMatchedTicket = 0;
-   if(parentTicket == 0) return 0;
+   if(posId <= 0) return 0;
 
    int total = PositionsTotal();
    int matchCount = 0;
-
    for(int i = 0; i < total; i++)
    {
       ulong ticket = PositionGetTicket(i);
       if(ticket == 0) continue;
+      if(PositionGetInteger(POSITION_MAGIC) != (long)InpMagicNumber) continue;
 
-      if(PositionGetInteger(POSITION_MAGIC) != (long)InpMagicNumber)
-         continue;
-
-      string comment = PositionGetString(POSITION_COMMENT);
-      ulong extractedParentTicket = ExtractParentTicketFromComment(comment);
-
-      if(extractedParentTicket > 0 && extractedParentTicket == parentTicket)
+      if(PositionGetInteger(POSITION_IDENTIFIER) == posId)
       {
-         if(matchCount == 0)
-         {
-            firstMatchedTicket = ticket;
-         }
+         if(matchCount == 0) firstMatchedTicket = ticket;
          matchCount++;
       }
    }
-
    return matchCount;
 }
 
-//+------------------------------------------------------------------+
-//| Helper: Unambiguously find child position matching parent ticket |
-//| Compares exact numeric ulong equality (ticket 123 != 1234/12345) |
-//| Returns 0 if not found OR if multiple positions match (ambiguous)|
-//+------------------------------------------------------------------+
-ulong FindChildPositionByParentTicket(ulong parentTicket)
+ulong FindUniqueOpenPositionByIdentifier(long posId)
 {
    ulong matchedTicket = 0;
-   int matchCount = CountChildPositionsByParentTicket(parentTicket, matchedTicket);
-
-   // Safety invariant: MUST be a unique, unambiguous match
-   if(matchCount == 1)
-   {
-      return matchedTicket;
-   }
-
+   int matchCount = CountOpenPositionsByIdentifier(posId, matchedTicket);
+   if(matchCount == 1) return matchedTicket;
    if(matchCount > 1)
    {
-      PrintFormat("[TradeSync Receiver] SAFETY ALERT: Ambiguous match (%d child positions matched exact parent ticket #%I64u). Refusing to guess.",
-                  matchCount, parentTicket);
+      PrintFormat("[TradeSync Receiver] SAFETY ALERT: Ambiguous match (%d child positions matched POSITION_IDENTIFIER #%I64d). Refusing to guess.",
+                  matchCount, posId);
+   }
+   return 0;
+}
+
+bool SelectOpenPositionByTicketOrId(ulong ticket, long posId)
+{
+   if(ticket > 0 && PositionSelectByTicket(ticket))
+   {
+      if(PositionGetInteger(POSITION_MAGIC) == (long)InpMagicNumber) return true;
+   }
+   if(posId > 0)
+   {
+      ulong found = FindUniqueOpenPositionByIdentifier(posId);
+      if(found > 0 && PositionSelectByTicket(found))
+      {
+         return (PositionGetInteger(POSITION_MAGIC) == (long)InpMagicNumber);
+      }
+   }
+   return false;
+}
+
+bool HasEaEntryDealInPositionHistory(long posId)
+{
+   if(posId <= 0) return false;
+   if(!HistorySelectByPosition(posId)) return false;
+
+   int totalDeals = HistoryDealsTotal();
+   for(int i = 0; i < totalDeals; i++)
+   {
+      ulong dt = HistoryDealGetTicket(i);
+      if(dt == 0) continue;
+      if(HistoryDealGetInteger(dt, DEAL_ENTRY) == DEAL_ENTRY_IN)
+      {
+         if((ulong)HistoryDealGetInteger(dt, DEAL_MAGIC) == InpMagicNumber)
+         {
+            return true;
+         }
+      }
+   }
+   return false;
+}
+
+//+------------------------------------------------------------------+
+//| Resolve live EA-owned child position with verified mapping fallback |
+//| Handles direct ticket, local mapping, and ORDER_POSITION_ID      |
+//+------------------------------------------------------------------+
+bool ResolveChildPositionForAction(ulong requestedChildTicket,
+                                   ulong parentTicket,
+                                   ulong &resolvedTicket,
+                                   long &resolvedPosId,
+                                   int &errCode,
+                                   string &errMsg)
+{
+   resolvedTicket = 0;
+   resolvedPosId  = 0;
+   errCode        = 10004;
+   errMsg         = "Child position not found";
+
+   int mapByParent = (parentTicket > 0) ? FindMappingIndexByParent(parentTicket) : -1;
+   int mapByChild  = (requestedChildTicket > 0) ? FindMappingIndexByChildOrPos(requestedChildTicket) : -1;
+
+   // Reject explicit ticket conflicts against stored parent-child correlation
+   if(parentTicket > 0 && mapByChild >= 0 &&
+      g_LocalMappings[mapByChild].parentTicket > 0 &&
+      g_LocalMappings[mapByChild].parentTicket != parentTicket)
+   {
+      errCode = 10007;
+      errMsg  = StringFormat("Child position #%I64u is mapped to a different parent trade (#%I64u != #%I64u)",
+                             requestedChildTicket, g_LocalMappings[mapByChild].parentTicket, parentTicket);
+      return false;
    }
 
-   return 0;
+   // 1. Direct ticket selection (with strict magic verification)
+   if(requestedChildTicket > 0 && PositionSelectByTicket(requestedChildTicket))
+   {
+      if(PositionGetInteger(POSITION_MAGIC) != (long)InpMagicNumber)
+      {
+         errCode = 10005;
+         errMsg  = "Position magic number mismatch. Unrelated trade protected.";
+         return false;
+      }
+      resolvedTicket = requestedChildTicket;
+      resolvedPosId  = PositionGetInteger(POSITION_IDENTIFIER);
+      if(parentTicket > 0 && mapByParent < 0)
+      {
+         UpsertLocalMapping(parentTicket, resolvedTicket, resolvedPosId,
+                            PositionGetString(POSITION_SYMBOL), PositionGetDouble(POSITION_VOLUME), true);
+      }
+      return true;
+   }
+
+   // 2. Local parent-child mapping fallback (handles 0 or stale/netted childTicket)
+   int mIdx = (mapByParent >= 0) ? mapByParent : mapByChild;
+   if(mIdx >= 0)
+   {
+      ulong mappedTicket = g_LocalMappings[mIdx].childTicket;
+      if(mappedTicket > 0 && PositionSelectByTicket(mappedTicket))
+      {
+         if(PositionGetInteger(POSITION_MAGIC) != (long)InpMagicNumber)
+         {
+            errCode = 10005;
+            errMsg  = "Mapped child position magic number mismatch. Unrelated trade protected.";
+            return false;
+         }
+         resolvedTicket = mappedTicket;
+         resolvedPosId  = PositionGetInteger(POSITION_IDENTIFIER);
+         return true;
+      }
+
+      long mappedPosId = g_LocalMappings[mIdx].positionId;
+      if(mappedPosId > 0)
+      {
+         ulong foundById = FindUniqueOpenPositionByIdentifier(mappedPosId);
+         if(foundById > 0 && PositionSelectByTicket(foundById))
+         {
+            resolvedTicket = foundById;
+            resolvedPosId  = PositionGetInteger(POSITION_IDENTIFIER);
+            UpsertLocalMapping(parentTicket > 0 ? parentTicket : g_LocalMappings[mIdx].parentTicket,
+                               resolvedTicket, resolvedPosId,
+                               PositionGetString(POSITION_SYMBOL), PositionGetDouble(POSITION_VOLUME), true);
+            return true;
+         }
+      }
+   }
+
+   // 3. Broker order-history fallback if requestedChildTicket was an order ticket
+   if(requestedChildTicket > 0 && HistoryOrderSelect(requestedChildTicket))
+   {
+      ulong ordMagic = (ulong)HistoryOrderGetInteger(requestedChildTicket, ORDER_MAGIC);
+      if(ordMagic == InpMagicNumber)
+      {
+         long ordPosId = HistoryOrderGetInteger(requestedChildTicket, ORDER_POSITION_ID);
+         if(ordPosId > 0)
+         {
+            if(PositionSelectByTicket((ulong)ordPosId) &&
+               PositionGetInteger(POSITION_MAGIC) == (long)InpMagicNumber)
+            {
+               resolvedTicket = (ulong)PositionGetInteger(POSITION_TICKET);
+               resolvedPosId  = ordPosId;
+               if(parentTicket > 0)
+               {
+                  UpsertLocalMapping(parentTicket, resolvedTicket, resolvedPosId,
+                                     PositionGetString(POSITION_SYMBOL), PositionGetDouble(POSITION_VOLUME), true);
+               }
+               return true;
+            }
+            ulong foundByOrdPos = FindUniqueOpenPositionByIdentifier(ordPosId);
+            if(foundByOrdPos > 0 && PositionSelectByTicket(foundByOrdPos))
+            {
+               resolvedTicket = foundByOrdPos;
+               resolvedPosId  = ordPosId;
+               if(parentTicket > 0)
+               {
+                  UpsertLocalMapping(parentTicket, resolvedTicket, resolvedPosId,
+                                     PositionGetString(POSITION_SYMBOL), PositionGetDouble(POSITION_VOLUME), true);
+               }
+               return true;
+            }
+         }
+      }
+      else if(ordMagic != 0)
+      {
+         errCode = 10005;
+         errMsg  = "Order magic number mismatch. Unrelated trade protected.";
+         return false;
+      }
+   }
+
+   if(parentTicket == 0 && requestedChildTicket == 0)
+   {
+      errCode = 10004;
+      errMsg  = "Missing child and parent ticket identifiers.";
+   }
+   return false;
+}
+
+//+------------------------------------------------------------------+
+//| Verify via broker deal history that a mapped child trade closed  |
+//| Prevents marking CLOSE EXECUTED when no close deal actually exists|
+//+------------------------------------------------------------------+
+bool VerifyClosedPositionInHistory(ulong parentTicket,
+                                   ulong requestedChildTicket,
+                                   ulong &verifiedTicket,
+                                   double &closePrice,
+                                   double &realizedProfit,
+                                   double &commission,
+                                   double &swap,
+                                   double &executedLots)
+{
+   verifiedTicket = requestedChildTicket;
+   closePrice     = 0.0;
+   realizedProfit = 0.0;
+   commission     = 0.0;
+   swap           = 0.0;
+   executedLots   = 0.0;
+
+   int mapByParent = (parentTicket > 0) ? FindMappingIndexByParent(parentTicket) : -1;
+   int mapByChild  = (requestedChildTicket > 0) ? FindMappingIndexByChildOrPos(requestedChildTicket) : -1;
+   int mIdx        = (mapByParent >= 0) ? mapByParent : mapByChild;
+
+   long candidatePosId = 0;
+   if(mIdx >= 0)
+   {
+      if(parentTicket > 0 && g_LocalMappings[mIdx].parentTicket > 0 &&
+         g_LocalMappings[mIdx].parentTicket != parentTicket)
+      {
+         return false;
+      }
+      candidatePosId = (g_LocalMappings[mIdx].positionId > 0)
+         ? g_LocalMappings[mIdx].positionId
+         : (long)g_LocalMappings[mIdx].childTicket;
+      if(g_LocalMappings[mIdx].childTicket > 0)
+      {
+         verifiedTicket = g_LocalMappings[mIdx].childTicket;
+      }
+   }
+   else if(requestedChildTicket > 0)
+   {
+      if(HistoryOrderSelect(requestedChildTicket) &&
+         (ulong)HistoryOrderGetInteger(requestedChildTicket, ORDER_MAGIC) == InpMagicNumber)
+      {
+         long ordPosId = HistoryOrderGetInteger(requestedChildTicket, ORDER_POSITION_ID);
+         if(ordPosId > 0) candidatePosId = ordPosId;
+      }
+      if(candidatePosId <= 0 && HasEaEntryDealInPositionHistory((long)requestedChildTicket))
+      {
+         candidatePosId = (long)requestedChildTicket;
+      }
+   }
+
+   if(candidatePosId <= 0) return false;
+
+   // Ensure position is genuinely closed (not still open under another ticket)
+   if(SelectOpenPositionByTicketOrId(verifiedTicket, candidatePosId))
+   {
+      return false;
+   }
+
+   if(!HistorySelectByPosition(candidatePosId)) return false;
+
+   int totalDeals = HistoryDealsTotal();
+   bool hasEaEntry = false;
+   bool hasAlienEntry = false;
+   int outDeals = 0;
+
+   for(int i = 0; i < totalDeals; i++)
+   {
+      ulong dt = HistoryDealGetTicket(i);
+      if(dt == 0) continue;
+      long de = HistoryDealGetInteger(dt, DEAL_ENTRY);
+      ulong dm = (ulong)HistoryDealGetInteger(dt, DEAL_MAGIC);
+
+      if(de == DEAL_ENTRY_IN)
+      {
+         if(dm == InpMagicNumber) hasEaEntry = true;
+         else if(dm != 0) hasAlienEntry = true;
+      }
+      else if(de == DEAL_ENTRY_OUT || de == DEAL_ENTRY_OUT_BY)
+      {
+         outDeals++;
+         executedLots   += HistoryDealGetDouble(dt, DEAL_VOLUME);
+         realizedProfit += HistoryDealGetDouble(dt, DEAL_PROFIT);
+         commission     += HistoryDealGetDouble(dt, DEAL_COMMISSION);
+         swap           += HistoryDealGetDouble(dt, DEAL_SWAP);
+         double px = HistoryDealGetDouble(dt, DEAL_PRICE);
+         if(px > 0.0) closePrice = px;
+      }
+   }
+
+   if(hasAlienEntry) return false;
+   if(!(hasEaEntry || mIdx >= 0) || outDeals == 0) return false;
+
+   if(verifiedTicket == 0) verifiedTicket = (ulong)candidatePosId;
+   if(parentTicket > 0 || mIdx >= 0)
+   {
+      ulong pTicket = (parentTicket > 0) ? parentTicket : g_LocalMappings[mIdx].parentTicket;
+      string sym = (mIdx >= 0) ? g_LocalMappings[mIdx].symbol : "";
+      UpsertLocalMapping(pTicket, verifiedTicket, candidatePosId, sym, 0.0, false);
+   }
+   return true;
 }
 
 //+------------------------------------------------------------------+
@@ -798,26 +1367,45 @@ void ExecuteSingleInstruction(string instJson)
          return;
       }
 
-      // Duplicate position guard: check if child terminal already holds an open position for parentTicket
-      ulong existingChildTicket = 0;
-      int existingMatches = CountChildPositionsByParentTicket(parentTicket, existingChildTicket);
-      if(existingMatches == 1 && existingChildTicket > 0)
+      // Duplicate position guard via internal parent-child mapping + live position check
+      int existingMapIdx = FindMappingIndexByParent(parentTicket);
+      if(existingMapIdx >= 0 && g_LocalMappings[existingMapIdx].isOpen)
       {
-         PrintFormat("[TradeSync Receiver] DUPLICATE OPEN GUARD: Child position #%I64u already exists for parent ticket #%I64u. Skipping duplicate order.",
-                     existingChildTicket, parentTicket);
-         SendAck(instructionId, "EXECUTED", existingChildTicket, 0.0, 10000,
-                 "Duplicate OPEN prevented: child position already open for parent ticket",
-                 GetTickCount() - startTicks);
-         return;
-      }
-      if(existingMatches > 1)
-      {
-         PrintFormat("[TradeSync Receiver] SAFETY ALERT: %d child positions already match parent ticket #%I64u. Aborting duplicate OPEN.",
-                     existingMatches, parentTicket);
-         SendAck(instructionId, "FAILED", existingChildTicket, 0.0, 10008,
-                 "Duplicate OPEN aborted: multiple child positions already exist for parent ticket",
-                 GetTickCount() - startTicks);
-         return;
+         ulong existingChildTicket = g_LocalMappings[existingMapIdx].childTicket;
+         long existingPosId = g_LocalMappings[existingMapIdx].positionId;
+         if(existingPosId > 0)
+         {
+            ulong matchedLive = 0;
+            int liveCount = CountOpenPositionsByIdentifier(existingPosId, matchedLive);
+            if(liveCount > 1)
+            {
+               PrintFormat("[TradeSync Receiver] SAFETY ALERT: %d child positions already match parent ticket #%I64u. Aborting duplicate OPEN.",
+                           liveCount, parentTicket);
+               SendAck(instructionId, "FAILED", matchedLive, 0.0, 10008,
+                       "Duplicate OPEN aborted: multiple child positions already exist for parent ticket",
+                       GetTickCount() - startTicks);
+               return;
+            }
+            if(liveCount == 1 && matchedLive > 0)
+            {
+               PrintFormat("[TradeSync Receiver] DUPLICATE OPEN GUARD: Child position #%I64u already exists for parent ticket #%I64u. Skipping duplicate order.",
+                           matchedLive, parentTicket);
+               SendAck(instructionId, "EXECUTED", matchedLive, 0.0, 10000,
+                       "Duplicate OPEN prevented: child position already open for parent ticket",
+                       GetTickCount() - startTicks);
+               return;
+            }
+         }
+         if(existingChildTicket > 0 && PositionSelectByTicket(existingChildTicket) &&
+            PositionGetInteger(POSITION_MAGIC) == (long)InpMagicNumber)
+         {
+            PrintFormat("[TradeSync Receiver] DUPLICATE OPEN GUARD: Child position #%I64u already exists for parent ticket #%I64u. Skipping duplicate order.",
+                        existingChildTicket, parentTicket);
+            SendAck(instructionId, "EXECUTED", existingChildTicket, 0.0, 10000,
+                    "Duplicate OPEN prevented: child position already open for parent ticket",
+                    GetTickCount() - startTicks);
+            return;
+         }
       }
 
       // Select symbol in Market Watch if not active
@@ -867,18 +1455,8 @@ void ExecuteSingleInstruction(string instJson)
          return;
       }
 
-      // Store reliable parent ticket identifier in comment: 'TS#<parentTicket>'
-      // MT5 comments are max 31 characters. 'TS#1234567890' is 13 chars.
-      string tradeComment = StringFormat("TS#%I64u", parentTicket);
-      if(StringLen(InpComment) > 0 && InpComment != "TradeSync Copy")
-      {
-         string prefix = StringSubstr(InpComment, 0, 12);
-         tradeComment = prefix + " TS#" + IntegerToString(parentTicket);
-         if(StringLen(tradeComment) > 31)
-         {
-            tradeComment = StringSubstr(tradeComment, 0, 31);
-         }
-      }
+      // Child-visible MT5 comment never exposes parent ticket identifiers
+      string tradeComment = BuildSafeChildOrderComment();
 
       g_Trade.SetDeviationInPoints(maxSlipPoints);
       double openSL = hasSL ? sl : 0.0;
@@ -897,16 +1475,66 @@ void ExecuteSingleInstruction(string instJson)
       uint latency = GetTickCount() - startTicks;
       uint retcode = g_Trade.ResultRetcode();
       ulong placedTicket = g_Trade.ResultOrder();
+      ulong openDealTicket = g_Trade.ResultDeal();
       double fillPrice = g_Trade.ResultPrice();
 
       if(success && (retcode == TRADE_RETCODE_DONE || retcode == TRADE_RETCODE_PLACED))
       {
+         ulong resolvedChildTicket = placedTicket;
+         long resolvedPosId = 0;
+
+         if(openDealTicket > 0 && HistoryDealSelect(openDealTicket))
+         {
+            long dealPosId = HistoryDealGetInteger(openDealTicket, DEAL_POSITION_ID);
+            if(dealPosId > 0)
+            {
+               resolvedPosId = dealPosId;
+               if(PositionSelectByTicket((ulong)dealPosId) &&
+                  PositionGetInteger(POSITION_MAGIC) == (long)InpMagicNumber)
+               {
+                  resolvedChildTicket = (ulong)PositionGetInteger(POSITION_TICKET);
+               }
+               else
+               {
+                  ulong scanned = FindUniqueOpenPositionByIdentifier(dealPosId);
+                  if(scanned > 0) resolvedChildTicket = scanned;
+               }
+            }
+         }
+
+         if(resolvedPosId <= 0 && placedTicket > 0)
+         {
+            if(PositionSelectByTicket(placedTicket) &&
+               PositionGetInteger(POSITION_MAGIC) == (long)InpMagicNumber)
+            {
+               resolvedChildTicket = placedTicket;
+               resolvedPosId = PositionGetInteger(POSITION_IDENTIFIER);
+            }
+            else if(HistoryOrderSelect(placedTicket))
+            {
+               long ordPosId = HistoryOrderGetInteger(placedTicket, ORDER_POSITION_ID);
+               if(ordPosId > 0)
+               {
+                  resolvedPosId = ordPosId;
+                  ulong scanned = FindUniqueOpenPositionByIdentifier(ordPosId);
+                  if(scanned > 0) resolvedChildTicket = scanned;
+               }
+            }
+         }
+
+         if(resolvedPosId <= 0 && resolvedChildTicket > 0)
+         {
+            resolvedPosId = (long)resolvedChildTicket;
+         }
+
+         UpsertLocalMapping(parentTicket, resolvedChildTicket, resolvedPosId, symbol, lots, true);
+
          if(InpVerboseLogs)
          {
-            PrintFormat("[TradeSync Receiver] EXECUTED: %s %s %.2f lots on child ticket #%I64u @ %.5f (Parent #%I64u, Latency: %u ms)",
-                        orderType, symbol, lots, placedTicket, fillPrice, parentTicket, latency);
+            PrintFormat("[TradeSync Receiver] EXECUTED: %s %s %.2f lots on child ticket #%I64u (PosID #%I64d) @ %.5f (Latency: %u ms)",
+                        orderType, symbol, lots, resolvedChildTicket, resolvedPosId, fillPrice, latency);
          }
-         SendAck(instructionId, "EXECUTED", placedTicket, fillPrice, (int)retcode, "OK", latency, lots);
+         SendAck(instructionId, "EXECUTED", resolvedChildTicket, fillPrice, (int)retcode, "OK", latency, lots);
       }
       else
       {
@@ -922,58 +1550,52 @@ void ExecuteSingleInstruction(string instJson)
    else if(action == "CLOSE")
    {
       uint latency = GetTickCount() - startTicks;
+      ulong resolvedTicket = 0;
+      long resolvedPosId = 0;
+      int resolveErrCode = 10004;
+      string resolveErrMsg = "Child position not found";
 
-      // 1. Resolve child position ticket strictly
-      if(childTicket == 0 && parentTicket > 0)
+      // 1. Resolve open child position via direct ticket, local mapping, or ORDER_POSITION_ID
+      if(!ResolveChildPositionForAction(childTicket, parentTicket, resolvedTicket, resolvedPosId, resolveErrCode, resolveErrMsg))
       {
-         childTicket = FindChildPositionByParentTicket(parentTicket);
-      }
-
-      // Safety Rule: If exact position cannot be determined, NEVER guess or close arbitrary trades!
-      if(childTicket == 0)
-      {
-         PrintFormat("[TradeSync Receiver] SAFETY REJECTION: Unable to identify child position for parent ticket #%I64u. Aborting close to protect unrelated positions.",
-                     parentTicket);
-         SendAck(instructionId, "FAILED", 0, 0.0, 10004,
-                 "Child position could not be safely identified for parent #" + IntegerToString(parentTicket) + ". Close rejected.",
-                 latency);
-         return;
-      }
-
-      // 2. Select position and verify ownership
-      if(!PositionSelectByTicket(childTicket))
-      {
-         // Position is no longer open in terminal (already closed or stopped out)
-         SendAck(instructionId, "EXECUTED", childTicket, 0.0, 10000, "Position already closed or not found", latency);
-         return;
-      }
-
-      // Safety Rule: Verify position magic number matches EA
-      if(PositionGetInteger(POSITION_MAGIC) != (long)InpMagicNumber)
-      {
-         PrintFormat("[TradeSync Receiver] SAFETY REJECTION: Target child position #%I64u has magic %I64d != EA magic %u. Refusing to close.",
-                     childTicket, PositionGetInteger(POSITION_MAGIC), InpMagicNumber);
-         SendAck(instructionId, "FAILED", childTicket, 0.0, 10005, "Position magic number mismatch. Unrelated trade protected.", latency);
-         return;
-      }
-
-      // Safety Rule: If parentTicket is provided, cross-verify exact numeric equality
-      if(parentTicket > 0)
-      {
-         string comm = PositionGetString(POSITION_COMMENT);
-         ulong extracted = ExtractParentTicketFromComment(comm);
-         if(extracted != parentTicket)
+         if(resolveErrCode == 10005 || resolveErrCode == 10007)
          {
-            PrintFormat("[TradeSync Receiver] SAFETY REJECTION: Position #%I64u comment '%s' (parent #%I64u) does not match requested parent #%I64u. Close aborted.",
-                        childTicket, comm, extracted, parentTicket);
-            SendAck(instructionId, "FAILED", childTicket, 0.0, 10007, "Parent ticket exact match failed in child position comment", latency);
+            PrintFormat("[TradeSync Receiver] SAFETY REJECTION: %s (child #%I64u, parent #%I64u)",
+                        resolveErrMsg, childTicket, parentTicket);
+            SendAck(instructionId, "FAILED", childTicket, 0.0, resolveErrCode, resolveErrMsg, latency);
             return;
          }
+
+         // Position is not currently open: verify actual closure in broker deal history before ACKing EXECUTED
+         ulong verifiedTicket = 0;
+         double histClosePx = 0.0, histProfit = 0.0, histComm = 0.0, histSwap = 0.0, histLots = 0.0;
+         if(VerifyClosedPositionInHistory(parentTicket, childTicket, verifiedTicket,
+                                          histClosePx, histProfit, histComm, histSwap, histLots))
+         {
+            if(InpVerboseLogs)
+            {
+               PrintFormat("[TradeSync Receiver] CLOSE VERIFIED IN HISTORY: Child #%I64u already closed (%.2f lots @ %.5f, Profit: %.2f)",
+                           verifiedTicket, histLots, histClosePx, histProfit);
+            }
+            SendAck(instructionId, "EXECUTED", verifiedTicket, histClosePx, 10000,
+                    "Verified already closed in broker deal history", latency,
+                    histLots, histClosePx, true, histProfit, histComm, histSwap);
+            return;
+         }
+
+         PrintFormat("[TradeSync Receiver] SAFETY REJECTION: Unable to verify open or closed child position (child #%I64u, parent #%I64u). Refusing blind EXECUTED ACK.",
+                     childTicket, parentTicket);
+         SendAck(instructionId, "FAILED", childTicket, 0.0, 10004,
+                 "Child position not found in open positions or verified broker deal history", latency);
+         return;
       }
 
+      // Position is selected by ResolveChildPositionForAction and verified to match InpMagicNumber
+      childTicket = resolvedTicket;
       double posVolume = PositionGetDouble(POSITION_VOLUME);
       string posSymbol = PositionGetString(POSITION_SYMBOL);
       long posIdentifier = PositionGetInteger(POSITION_IDENTIFIER);
+      if(posIdentifier <= 0) posIdentifier = resolvedPosId;
 
       if(!SymbolSelect(posSymbol, true) || !ApplyBrokerFillingMode(posSymbol))
       {
@@ -989,6 +1611,7 @@ void ExecuteSingleInstruction(string instJson)
       bool isPartialCloseRequest = (lots > 0.0 && lots < posVolume - 1e-6);
       bool closed = false;
       double targetCloseVolume = posVolume;
+      ulong suppressId = (posIdentifier > 0) ? (ulong)posIdentifier : childTicket;
 
       if(isPartialCloseRequest)
       {
@@ -1019,12 +1642,14 @@ void ExecuteSingleInstruction(string instJson)
          }
 
          targetCloseVolume = closeVol;
+         RegisterParentCloseSuppression(suppressId, targetCloseVolume);
          g_Trade.SetDeviationInPoints(maxSlipPoints);
          closed = g_Trade.PositionClosePartial(childTicket, closeVol, maxSlipPoints);
          g_Trade.SetDeviationInPoints(InpMaxSlippagePoints);
       }
       else
       {
+         RegisterParentCloseSuppression(suppressId, targetCloseVolume);
          g_Trade.SetDeviationInPoints(maxSlipPoints);
          closed = g_Trade.PositionClose(childTicket, maxSlipPoints);
          g_Trade.SetDeviationInPoints(InpMaxSlippagePoints);
@@ -1043,6 +1668,8 @@ void ExecuteSingleInstruction(string instJson)
 
          if(resDeal > 0 && HistoryDealSelect(resDeal))
          {
+            MarkDealProcessed(resDeal);
+            ClearParentCloseSuppression(suppressId);
             double dv = HistoryDealGetDouble(resDeal, DEAL_VOLUME);
             double dp = HistoryDealGetDouble(resDeal, DEAL_PRICE);
             if(dv > 0.0) execLots = dv;
@@ -1062,6 +1689,8 @@ void ExecuteSingleInstruction(string instJson)
                long de = HistoryDealGetInteger(dt, DEAL_ENTRY);
                if(de == DEAL_ENTRY_OUT || de == DEAL_ENTRY_OUT_BY)
                {
+                  MarkDealProcessed(dt);
+                  ClearParentCloseSuppression(suppressId);
                   double dv = HistoryDealGetDouble(dt, DEAL_VOLUME);
                   double dp = HistoryDealGetDouble(dt, DEAL_PRICE);
                   if(dv > 0.0) execLots = dv;
@@ -1075,11 +1704,24 @@ void ExecuteSingleInstruction(string instJson)
             }
          }
 
+         double remAfterClose = 0.0;
+         bool stillOpenAfterClose = false;
+         if(SelectOpenPositionByTicketOrId(childTicket, posIdentifier))
+         {
+            double remVolNow = PositionGetDouble(POSITION_VOLUME);
+            if(remVolNow > 0.00001)
+            {
+               remAfterClose = remVolNow;
+               stillOpenAfterClose = true;
+            }
+         }
+         UpsertLocalMapping(parentTicket, childTicket, posIdentifier, posSymbol, remAfterClose, stillOpenAfterClose);
+
          if(InpVerboseLogs)
          {
-            PrintFormat("[TradeSync Receiver] %s child position #%I64u %.2f lots (Parent #%I64u, Profit: %.2f, Latency: %u ms)",
+            PrintFormat("[TradeSync Receiver] %s child position #%I64u %.2f lots (Profit: %.2f, Latency: %u ms)",
                         isPartialCloseRequest ? "PARTIAL CLOSED" : "CLOSED",
-                        childTicket, execLots, parentTicket, dealProfit, latency);
+                        childTicket, execLots, dealProfit, latency);
          }
          SendAck(instructionId, "EXECUTED", childTicket, closePx, (int)retcode,
                  isPartialCloseRequest ? "Partial close executed" : "Closed successfully", latency,
@@ -1087,6 +1729,7 @@ void ExecuteSingleInstruction(string instJson)
       }
       else
       {
+         ClearParentCloseSuppression(suppressId);
          string errDesc = g_Trade.ResultComment();
          string rejectStatus = MapBrokerRejectStatus(retcode);
          SendAck(instructionId, rejectStatus, childTicket, 0.0, (int)retcode, errDesc, latency);
@@ -1098,42 +1741,20 @@ void ExecuteSingleInstruction(string instJson)
    else if(action == "MODIFY")
    {
       uint latency = GetTickCount() - startTicks;
-      if(childTicket == 0 && parentTicket > 0)
-      {
-         childTicket = FindChildPositionByParentTicket(parentTicket);
-      }
+      ulong resolvedTicket = 0;
+      long resolvedPosId = 0;
+      int resolveErrCode = 10004;
+      string resolveErrMsg = "Child position not found for modification";
 
-      if(childTicket == 0)
+      if(!ResolveChildPositionForAction(childTicket, parentTicket, resolvedTicket, resolvedPosId, resolveErrCode, resolveErrMsg))
       {
-         SendAck(instructionId, "FAILED", 0, 0.0, 10004, "Child position not found for modification", latency);
+         SendAck(instructionId, "FAILED", childTicket, 0.0, resolveErrCode, resolveErrMsg, latency);
          return;
       }
 
-      if(!PositionSelectByTicket(childTicket))
-      {
-         SendAck(instructionId, "FAILED", childTicket, 0.0, 10004, "Child position does not exist or already closed", latency);
-         return;
-      }
+      childTicket = resolvedTicket;
 
-      if(PositionGetInteger(POSITION_MAGIC) != (long)InpMagicNumber)
-      {
-         SendAck(instructionId, "FAILED", childTicket, 0.0, 10005, "Position magic number mismatch. Refusing modify.", latency);
-         return;
-      }
-
-      // Cross-verify exact parent ticket if provided
-      if(parentTicket > 0)
-      {
-         string comm = PositionGetString(POSITION_COMMENT);
-         ulong extracted = ExtractParentTicketFromComment(comm);
-         if(extracted != parentTicket)
-         {
-            SendAck(instructionId, "FAILED", childTicket, 0.0, 10007, "Parent ticket exact match failed in child position comment", latency);
-            return;
-         }
-      }
-
-      // Retrieve current position SL and TP
+      // Retrieve current position SL and TP (position is already selected & magic-verified)
       double currentSL = PositionGetDouble(POSITION_SL);
       double currentTP = PositionGetDouble(POSITION_TP);
 
@@ -1420,6 +2041,167 @@ void SendAck(string instructionId, string status, ulong childTicket, double fill
 }
 
 //+------------------------------------------------------------------+
+//| Child Trade Deal Sync: POST /api/v1/bridge/events/trade-deal     |
+//| Reports manual closes & SL/TP exits with bounded retry queue     |
+//+------------------------------------------------------------------+
+bool TrySendTradeDealNow(const PendingTradeDealRecord &ev, bool &retryable)
+{
+   retryable = false;
+   if(!EnsureDemoAccount("TrySendTradeDealNow"))
+   {
+      return false;
+   }
+
+   string url = InpServerUrl + "/api/v1/bridge/events/trade-deal";
+   char postData[];
+   char resultData[];
+   string resultHeaders;
+   string headers = "Content-Type: application/json\r\n" +
+                    "X-Terminal-Token: " + InpTerminalToken + "\r\n" +
+                    "X-Account-Number: " + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)) + "\r\n";
+
+   StringToCharArray(ev.payload, postData, 0, WHOLE_ARRAY, CP_UTF8);
+   ArrayResize(postData, ArraySize(postData) - 1);
+
+   ResetLastError();
+   int res = WebRequest("POST", url, headers, InpRequestTimeoutMs, postData, resultData, resultHeaders);
+
+   if(res >= 200 && res < 300)
+   {
+      return true;
+   }
+
+   if(res == -1)
+   {
+      int err = GetLastError();
+      retryable = (err != 4014);
+      PrintFormat("[TradeSync Receiver] Child trade-deal WebRequest FAILED for %s (MT5 Error %d, retryable=%s)",
+                  ev.eventTag, err, retryable ? "true" : "false");
+      return false;
+   }
+
+   string responseText = CharArrayToString(resultData, 0, WHOLE_ARRAY, CP_UTF8);
+   if(res == 400 || res == 401 || res == 403 || res == 404)
+   {
+      retryable = false;
+      PrintFormat("[TradeSync Receiver] Child trade-deal REJECTED (HTTP %d) for %s: %s",
+                  res, ev.eventTag, responseText);
+      return false;
+   }
+
+   retryable = true;
+   PrintFormat("[TradeSync Receiver] Child trade-deal transient failure (HTTP %d) for %s; will retry. Response: %s",
+               res, ev.eventTag, responseText);
+   return false;
+}
+
+void EnqueuePendingTradeDeal(const PendingTradeDealRecord &ev)
+{
+   int count = ArraySize(g_PendingTradeDeals);
+   for(int i = 0; i < count; i++)
+   {
+      if(g_PendingTradeDeals[i].dealKey == ev.dealKey)
+      {
+         return;
+      }
+   }
+
+   if(count >= MAX_PENDING_TRADE_DEALS)
+   {
+      PrintFormat("[TradeSync Receiver] WARNING: Pending trade-deal queue full (%d). Dropping oldest %s.",
+                  MAX_PENDING_TRADE_DEALS, g_PendingTradeDeals[0].eventTag);
+      for(int k = 1; k < count; k++)
+      {
+         g_PendingTradeDeals[k - 1] = g_PendingTradeDeals[k];
+      }
+      count = MAX_PENDING_TRADE_DEALS - 1;
+      ArrayResize(g_PendingTradeDeals, count);
+   }
+
+   ArrayResize(g_PendingTradeDeals, count + 1);
+   g_PendingTradeDeals[count] = ev;
+   g_PendingTradeDeals[count].nextRetryAt = TimeLocal() + ACK_RETRY_DELAY_SEC;
+}
+
+void FlushPendingTradeDeals()
+{
+   int count = ArraySize(g_PendingTradeDeals);
+   if(count == 0) return;
+   if(!EnsureDemoAccount("FlushPendingTradeDeals")) return;
+
+   datetime now = TimeLocal();
+   for(int i = count - 1; i >= 0; i--)
+   {
+      if(g_PendingTradeDeals[i].nextRetryAt > now) continue;
+
+      g_PendingTradeDeals[i].attempts++;
+      bool retryable = false;
+      if(TrySendTradeDealNow(g_PendingTradeDeals[i], retryable))
+      {
+         if(InpVerboseLogs)
+         {
+            PrintFormat("[TradeSync Receiver] Child trade-deal retry SUCCEEDED for %s on attempt #%d",
+                        g_PendingTradeDeals[i].eventTag, g_PendingTradeDeals[i].attempts);
+         }
+         int last = ArraySize(g_PendingTradeDeals) - 1;
+         if(i != last) g_PendingTradeDeals[i] = g_PendingTradeDeals[last];
+         ArrayResize(g_PendingTradeDeals, last);
+      }
+      else if(!retryable || g_PendingTradeDeals[i].attempts >= MAX_ACK_RETRIES)
+      {
+         PrintFormat("[TradeSync Receiver] Child trade-deal DROPPED for %s after %d attempts (retryable=%s)",
+                     g_PendingTradeDeals[i].eventTag, g_PendingTradeDeals[i].attempts, retryable ? "true" : "false");
+         int last = ArraySize(g_PendingTradeDeals) - 1;
+         if(i != last) g_PendingTradeDeals[i] = g_PendingTradeDeals[last];
+         ArrayResize(g_PendingTradeDeals, last);
+      }
+      else
+      {
+         int backoff = ACK_RETRY_DELAY_SEC * MathMin(g_PendingTradeDeals[i].attempts, 15);
+         g_PendingTradeDeals[i].nextRetryAt = now + backoff;
+      }
+   }
+}
+
+void SendChildTradeDealEvent(ulong reportedTicket, ulong positionId, ulong dealTicket,
+                             string symbol, string closeType, string closeReason,
+                             double closedLots, double remainingLots, double closePrice,
+                             double realizedProfit, double commission, double swap)
+{
+   string eventTimestampUtc = FormatUtcIso8601(TimeGMT());
+   string payload = StringFormat(
+      "{\"account_number\":\"%I64u\",\"ticket\":\"%I64u\",\"positionId\":\"%I64u\",\"dealTicket\":\"%I64u\",\"symbol\":\"%s\",\"closeType\":\"%s\",\"closeReason\":\"%s\",\"closedLots\":%.4f,\"remainingLots\":%.4f,\"closePrice\":%.5f,\"realizedProfit\":%.2f,\"commission\":%.2f,\"swap\":%.2f,\"eventTimestamp\":\"%s\"}",
+      AccountInfoInteger(ACCOUNT_LOGIN),
+      reportedTicket,
+      positionId,
+      dealTicket,
+      EscapeJsonString(symbol),
+      EscapeJsonString(closeType),
+      EscapeJsonString(closeReason),
+      closedLots,
+      remainingLots,
+      closePrice,
+      realizedProfit,
+      commission,
+      swap,
+      EscapeJsonString(eventTimestampUtc)
+   );
+
+   PendingTradeDealRecord ev;
+   ev.dealKey     = StringFormat("%I64u_%I64u", positionId, dealTicket);
+   ev.payload     = payload;
+   ev.eventTag    = StringFormat("%s#%I64u(Deal#%I64u)", closeType, reportedTicket, dealTicket);
+   ev.attempts    = 1;
+   ev.nextRetryAt = TimeLocal();
+
+   bool retryable = false;
+   if(!TrySendTradeDealNow(ev, retryable) && retryable)
+   {
+      EnqueuePendingTradeDeal(ev);
+   }
+}
+
+//+------------------------------------------------------------------+
 //| Safety Guard: Strictly enforce Demo Account execution only       |
 //+------------------------------------------------------------------+
 bool EnsureDemoAccount(string context)
@@ -1641,5 +2423,74 @@ void LoadProcessedCacheFromDisk()
    }
 }
 
+//+------------------------------------------------------------------+
+//| Helpers: Persist internal parent-child position mappings         |
+//+------------------------------------------------------------------+
+string GetMappingsFilename()
+{
+   return StringFormat("tradesync_mappings_%I64u.txt", AccountInfoInteger(ACCOUNT_LOGIN));
+}
 
+void PersistMappingsToDisk()
+{
+   int size = ArraySize(g_LocalMappings);
+   string filename = GetMappingsFilename();
+   int handle = FileOpen(filename, FILE_WRITE | FILE_TXT | FILE_ANSI);
+   if(handle == INVALID_HANDLE) return;
 
+   for(int i = 0; i < size; i++)
+   {
+      if(g_LocalMappings[i].parentTicket == 0 && g_LocalMappings[i].childTicket == 0 && g_LocalMappings[i].positionId <= 0) continue;
+      string line = StringFormat(
+         "%I64u\t%I64u\t%I64d\t%s\t%.4f\t%d\t%I64d",
+         g_LocalMappings[i].parentTicket,
+         g_LocalMappings[i].childTicket,
+         g_LocalMappings[i].positionId,
+         SanitizeCacheField(g_LocalMappings[i].symbol),
+         g_LocalMappings[i].remainingLots,
+         g_LocalMappings[i].isOpen ? 1 : 0,
+         (long)g_LocalMappings[i].updatedAt
+      );
+      FileWriteString(handle, line + "\n");
+   }
+   FileClose(handle);
+}
+
+void LoadMappingsFromDisk()
+{
+   string filename = GetMappingsFilename();
+   if(!FileIsExist(filename)) return;
+
+   int handle = FileOpen(filename, FILE_READ | FILE_TXT | FILE_ANSI);
+   if(handle == INVALID_HANDLE) return;
+
+   ArrayResize(g_LocalMappings, 0);
+   ushort delim = StringGetCharacter("\t", 0);
+
+   while(!FileIsEnding(handle) && ArraySize(g_LocalMappings) < MAX_LOCAL_MAPPINGS)
+   {
+      string line = FileReadString(handle);
+      if(StringLen(line) == 0) continue;
+
+      string parts[];
+      int count = StringSplit(line, delim, parts);
+      if(count < 6) continue;
+
+      int idx = ArraySize(g_LocalMappings);
+      ArrayResize(g_LocalMappings, idx + 1);
+      g_LocalMappings[idx].parentTicket  = (ulong)StringToInteger(parts[0]);
+      g_LocalMappings[idx].childTicket   = (ulong)StringToInteger(parts[1]);
+      g_LocalMappings[idx].positionId    = (long)StringToInteger(parts[2]);
+      g_LocalMappings[idx].symbol        = parts[3];
+      g_LocalMappings[idx].remainingLots = StringToDouble(parts[4]);
+      g_LocalMappings[idx].isOpen        = (StringToInteger(parts[5]) != 0);
+      g_LocalMappings[idx].updatedAt     = (count >= 7) ? (datetime)StringToInteger(parts[6]) : TimeLocal();
+   }
+
+   FileClose(handle);
+   if(ArraySize(g_LocalMappings) > 0)
+   {
+      PrintFormat("[TradeSync Receiver] Loaded %d internal parent-child position mappings from disk.",
+                  ArraySize(g_LocalMappings));
+   }
+}

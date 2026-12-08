@@ -5672,7 +5672,19 @@ export function createApiApp(deps?: ApiAppDependencies) {
     const dbClient = auth.dbClient || requireServiceRoleClient(res);
     if (!dbClient) return;
 
-    const { ticket, closePrice, realizedProfit, commission, swap } = req.body || {};
+    const {
+      ticket,
+      positionId,
+      dealTicket,
+      closeType,
+      closeReason,
+      closedLots,
+      remainingLots,
+      closePrice,
+      realizedProfit,
+      commission,
+      swap,
+    } = req.body || {};
     if (ticket == null || !String(ticket).trim()) {
       return res.status(400).json({ success: false, error: 'Missing ticket parameter' });
     }
@@ -5683,40 +5695,67 @@ export function createApiApp(deps?: ApiAppDependencies) {
       return res.status(400).json({ success: false, error: 'A finite numeric realizedProfit from MT5 deal history is required.' });
     }
 
+    const closePriceNum =
+      closePrice != null && closePrice !== '' && Number.isFinite(Number(closePrice))
+        ? Number(closePrice)
+        : undefined;
+    const commissionNum =
+      commission != null && commission !== '' && Number.isFinite(Number(commission))
+        ? Number(commission)
+        : undefined;
+    const swapNum =
+      swap != null && swap !== '' && Number.isFinite(Number(swap))
+        ? Number(swap)
+        : undefined;
+
+    if (auth.terminal.accountRole === 'child') {
+      const closedLotsNum =
+        closedLots != null && closedLots !== '' && Number.isFinite(Number(closedLots))
+          ? Number(closedLots)
+          : undefined;
+      const remainingLotsNum =
+        remainingLots != null && remainingLots !== '' && Number.isFinite(Number(remainingLots))
+          ? Number(remainingLots)
+          : undefined;
+
+      const childResult = await bridgeStore.recordChildTradeDeal(
+        {
+          accountId: auth.terminal.accountId,
+          ticket: ticketStr,
+          positionId: positionId != null && String(positionId).trim() ? String(positionId).trim() : undefined,
+          dealTicket: dealTicket != null && String(dealTicket).trim() ? String(dealTicket).trim() : undefined,
+          closeType: closeType != null ? String(closeType) : undefined,
+          closeReason: closeReason != null ? String(closeReason) : undefined,
+          closedLots: closedLotsNum,
+          remainingLots: remainingLotsNum,
+          closePrice: closePriceNum,
+          realizedProfit: profitNum,
+          commission: commissionNum,
+          swap: swapNum,
+        },
+        dbClient
+      );
+
+      return res.status(200).json({
+        success: true,
+        ticket: ticketStr,
+        realizedProfit: profitNum,
+        closeType: childResult.closeType,
+        ...(childResult.duplicate ? { duplicate: true } : {}),
+      });
+    }
+
     await bridgeStore.recordParentTradeClose(
       {
         accountId: auth.terminal.accountId,
         ticket: ticketStr,
-        closePrice: closePrice != null && closePrice !== '' ? Number(closePrice) : undefined,
+        closePrice: closePriceNum,
         realizedProfit: profitNum,
-        commission: commission != null && commission !== '' ? Number(commission) : undefined,
-        swap: swap != null && swap !== '' ? Number(swap) : undefined,
+        commission: commissionNum,
+        swap: swapNum,
       },
       dbClient
     );
-
-    if (auth.terminal.accountRole === 'child') {
-      const patch: Record<string, any> = {
-        status: 'CLOSED',
-        profit: profitNum,
-        is_realized: true,
-        close_time: new Date().toISOString(),
-      };
-      if (closePrice != null && closePrice !== '' && Number.isFinite(Number(closePrice))) {
-        patch.close_price = Number(closePrice);
-      }
-      if (commission != null && commission !== '' && Number.isFinite(Number(commission))) {
-        patch.commission = Number(commission);
-      }
-      if (swap != null && swap !== '' && Number.isFinite(Number(swap))) {
-        patch.swap = Number(swap);
-      }
-      await dbClient
-        .from('trades')
-        .update(patch)
-        .eq('account_id', auth.terminal.accountId)
-        .eq('ticket', ticketStr);
-    }
 
     return res.status(200).json({ success: true, ticket: ticketStr, realizedProfit: profitNum });
   });
