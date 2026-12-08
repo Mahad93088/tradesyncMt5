@@ -1,4 +1,4 @@
-import { LotSettings } from '../types';
+import type { LotSettings } from '../types/index.ts';
 
 export interface LotCalculationInput {
   parentSymbol: string;

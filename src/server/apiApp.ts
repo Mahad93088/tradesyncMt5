@@ -8,7 +8,7 @@ import dotenv from 'dotenv';
 import { RiskEngine } from './riskEngine.ts';
 import {
   BridgeStore,
-  RegisteredTerminal,
+  type RegisteredTerminal,
   type AuthenticateTerminalOptions,
   type TerminalHeartbeatTelemetry,
   type VerifiedSymbolSpec,
@@ -36,7 +36,7 @@ import {
   sanitizeAssignmentForStudent,
   sanitizeTradeRowForStudent,
 } from './studentPrivacy.ts';
-import type { MappingExecutionStatus } from '../types';
+import type { MappingExecutionStatus } from '../types/index.ts';
 
 dotenv.config();
 

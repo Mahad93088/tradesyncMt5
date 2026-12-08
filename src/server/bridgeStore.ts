@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { OrderType, MappingExecutionStatus, TradeMapping, SyncLog } from '../types';
+import type { OrderType, MappingExecutionStatus, TradeMapping, SyncLog } from '../types/index.ts';
 import { BALANCE_PAUSE_THRESHOLD_USD, BALANCE_RESUME_THRESHOLD_USD } from '../config/policy.ts';
 import { isMissingRelationError, sanitizeAuditText } from './billingService.ts';
 import { RiskEngine } from './riskEngine.ts';

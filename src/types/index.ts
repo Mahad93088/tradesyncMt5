@@ -2,7 +2,7 @@ import type {
   SupportedMT5AccountType,
   LegacyBlockedMT5AccountType,
   MT5AccountType,
-} from '../lib/accountValidation';
+} from '../lib/accountValidation.ts';
 
 export type { SupportedMT5AccountType, LegacyBlockedMT5AccountType, MT5AccountType };
 

@@ -146,8 +146,11 @@ export function createCorsAndSecurityMiddleware(options?: CorsConfigOptions) {
 
 export class SlidingWindowRateLimiter {
   private buckets = new Map<string, number[]>();
+  private readonly maxOverrides?: Partial<Record<'ea_bridge' | 'webhook' | 'auth_sensitive' | 'default_api', number>>;
 
-  constructor(private readonly maxOverrides?: Partial<Record<'ea_bridge' | 'webhook' | 'auth_sensitive' | 'default_api', number>>) {}
+  constructor(maxOverrides?: Partial<Record<'ea_bridge' | 'webhook' | 'auth_sensitive' | 'default_api', number>>) {
+    this.maxOverrides = maxOverrides;
+  }
 
   public classifyRequest(req: Request): RateLimitPolicy {
     const p = req.path || '';
