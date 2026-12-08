@@ -33,5 +33,10 @@
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2"
+  },
+  "overrides": {
+    "body-parser": "^1.20.9",
+    "qs": "^6.16.2",
+    "ws": "^8.23.1"
   }
 }

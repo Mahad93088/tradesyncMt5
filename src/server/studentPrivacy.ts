@@ -64,11 +64,13 @@ export function scrubParentTicketReferences(text: unknown): string {
     .replace(/\(\s*M#\s*\d+\s*\)/gi, '')
     .replace(/\bMaster\s*M#\s*\d+\b/gi, '')
     .replace(/\bM#\s*\d+\b/gi, '')
+    .replace(/\bTS#\s*\d+\b/gi, '')
     .replace(/\bTS-COPY\s*:?\s*#?\s*\d+\b/gi, '')
-    .replace(/\b(?:Partial\s+Close|Full\s+Close|Close|Modify)\s+Parent\s*#?\s*\d+\b/gi, '')
+    .replace(/\b(?:Partial\s+Close|Full\s+Close|Emergency\s+Close|Close|Modify)\s+Parent\s*#?\s*\d+\b/gi, '')
+    .replace(/\bEmergency\s+Close\s*#\s*\d+\b/gi, '')
     .replace(/\bParent\s+(?:trade|ticket)\s*#?\s*\d+\b/gi, '')
     .replace(/\bParent\s*#\s*\d+\b/gi, '')
-    .replace(/\bparent_ticket\s*[:=]\s*\d+\b/gi, '')
+    .replace(/\bparent_?ticket\s*[:=]\s*#?\s*\d+\b/gi, '')
     .replace(/\s{2,}/g, ' ')
     .replace(/^[\s\-:|,/]+|[\s\-:|,/]+$/g, '')
     .trim();
@@ -99,10 +101,14 @@ function sanitizeSuspensionReasonText(reason: unknown): string | null {
 
 export function sanitizeTradeRowForStudent<T extends Record<string, any>>(
   trade: T
-): Omit<T, 'parent_ticket' | 'parentTicket' | 'mapping_id' | 'mappingId'> & { notes: string | null } {
+): Omit<T, 'parent_ticket' | 'parentTicket' | 'parent_account_id' | 'parentAccountId' | 'mapping_id' | 'mappingId'> & {
+  notes: string | null;
+} {
   const {
     parent_ticket: _dropParentTicket,
     parentTicket: _dropParentTicketCamel,
+    parent_account_id: _dropParentAccountSnake,
+    parentAccountId: _dropParentAccountCamel,
     mapping_id: _dropMappingId,
     mappingId: _dropMappingIdCamel,
     ...safeTrade
@@ -111,6 +117,9 @@ export function sanitizeTradeRowForStudent<T extends Record<string, any>>(
     ...safeTrade,
     notes: sanitizeTradeNotesForStudent(trade.notes),
   };
+  if ('comment' in safeTrade) {
+    out.comment = sanitizeTradeNotesForStudent(safeTrade.comment);
+  }
   if (typeof trade.rejection_reason === 'string' && trade.rejection_reason.trim().length > 0) {
     const cleanedReason = scrubParentTicketReferences(trade.rejection_reason)
       .replace(UUID_REGEX, '')
@@ -280,6 +289,14 @@ export function filterAndScrubSyncLogsForStudent(
 
     if (ticketStr) {
       if (!scope.ownedChildTickets.has(ticketStr)) {
+        continue;
+      }
+
+      if (
+        ev.startsWith('BROKER_ACK_') &&
+        /for parent ticket #/i.test(details) &&
+        !details.includes(`-> child #${ticketStr}`)
+      ) {
         continue;
       }
 

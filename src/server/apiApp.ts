@@ -20,6 +20,8 @@ import {
   resolveMentorPlanLimit,
   resolvePlanFollowerLimit,
   writeAuditLog,
+  type PayPalWebhookVerificationParams,
+  type PayPalWebhookVerificationResult,
 } from './billingService.ts';
 import {
   ALLOW_MENTOR_EMERGENCY_CLOSE,
@@ -35,7 +37,9 @@ import {
   filterAndScrubSyncLogsForStudent,
   isStudentRole,
   sanitizeAssignmentForStudent,
+  sanitizeTradeNotesForStudent,
   sanitizeTradeRowForStudent,
+  scrubParentTicketReferences,
 } from './studentPrivacy.ts';
 import type { MappingExecutionStatus } from '../types/index.ts';
 
@@ -90,6 +94,11 @@ export interface ApiAppDependencies {
   serviceRoleKeyOverride?: string;
   allowedOriginsOverride?: string[];
   rateLimitOverrides?: Partial<Record<'ea_bridge' | 'webhook' | 'auth_sensitive' | 'default_api', number>>;
+  paypalFetchOverride?: typeof fetch;
+  paypalApiBaseUrlOverride?: string;
+  verifyPayPalWebhookOverride?: (
+    params: PayPalWebhookVerificationParams
+  ) => Promise<PayPalWebhookVerificationResult>;
 }
 
 export function createApiApp(deps?: ApiAppDependencies) {
@@ -4836,7 +4845,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
             hasTp: hasTP,
             slippageMaxPips: child.lotSettings.slippageMaxPips,
             magicNumber: magicNumStr,
-            comment: `${comment} (M#${parentTicketStr})`,
+            comment: sanitizeTradeNotesForStudent(comment) || 'TradeSync Copy',
             activationEpoch: child.activationEpoch,
             parentEventTimestamp: parentEventTimestampIso,
           },
@@ -5122,7 +5131,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
               orderType: map.orderType,
               lots: partialCalc.childCloseLots,
               magicNumber: '888999',
-              comment: `Partial Close Parent #${parentTicketStr}`,
+              comment: 'TradeSync Partial Close',
             },
             dbClient
           );
@@ -5238,7 +5247,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
             orderType: map.orderType,
             lots: lotsToClose,
             magicNumber: '888999',
-            comment: `Close Parent #${parentTicketStr}`,
+            comment: 'TradeSync Close',
           },
           dbClient
         );
@@ -5467,7 +5476,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
             hasSl: sl != null && sl !== '',
             hasTp: tp != null && tp !== '',
             magicNumber: '888999',
-            comment: `Modify Parent #${parentTicketStr}`,
+            comment: 'TradeSync SL/TP Modify',
           },
           dbClient
         );
@@ -5542,10 +5551,23 @@ export function createApiApp(deps?: ApiAppDependencies) {
 
     try {
       const pending = await bridgeStore.pollPendingInstructions(auth.terminal.accountId, 20, dbClient);
+      const sanitizedPending = pending.map(
+        ({
+          parentAccountId: _dropParentAccId,
+          parentLots: _dropParentLots,
+          parentEventTimestamp: _dropParentTs,
+          idempotencyKey: _dropIdempotencyKey,
+          comment,
+          ...rest
+        }) => ({
+          ...rest,
+          comment: scrubParentTicketReferences(comment) || 'TradeSync Copy',
+        })
+      );
       return res.status(200).json({
         success: true,
-        count: pending.length,
-        instructions: pending,
+        count: sanitizedPending.length,
+        instructions: sanitizedPending,
       });
     } catch (err: any) {
       console.error('[BridgePoll] Failed to poll pending instructions:', err.message);
@@ -7044,7 +7066,7 @@ export function createApiApp(deps?: ApiAppDependencies) {
             orderType: map.order_type as any,
             lots: Number(map.child_lots),
             magicNumber: '888999',
-            comment: `Emergency Close #${ticketStr}`,
+            comment: 'TradeSync Emergency Close',
           },
           dbClient
         );
@@ -7758,6 +7780,9 @@ export function createApiApp(deps?: ApiAppDependencies) {
     requireServiceRoleClient,
     getServiceRoleClient,
     isValidUUID,
+    paypalFetchOverride: deps?.paypalFetchOverride,
+    paypalApiBaseUrlOverride: deps?.paypalApiBaseUrlOverride,
+    verifyPayPalWebhookOverride: deps?.verifyPayPalWebhookOverride,
   };
   registerDay2Routes(sharedRouteCtx);
   registerBrokerRoutes(sharedRouteCtx);

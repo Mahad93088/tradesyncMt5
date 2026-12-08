@@ -1002,8 +1002,8 @@ bool ResolveChildPositionForAction(ulong requestedChildTicket,
       g_LocalMappings[mapByChild].parentTicket != parentTicket)
    {
       errCode = 10007;
-      errMsg  = StringFormat("Child position #%I64u is mapped to a different parent trade (#%I64u != #%I64u)",
-                             requestedChildTicket, g_LocalMappings[mapByChild].parentTicket, parentTicket);
+      errMsg  = StringFormat("Child position #%I64u belongs to a different mapped master trade",
+                             requestedChildTicket);
       return false;
    }
 
@@ -1361,9 +1361,9 @@ void ExecuteSingleInstruction(string instJson)
       // Validation: reject incomplete or ambiguous instructions
       if(StringLen(symbol) == 0 || (orderType != "BUY" && orderType != "SELL") || lots <= 0.0 || parentTicket == 0)
       {
-         PrintFormat("[TradeSync Receiver] REJECTED MALFORMED OPEN: InstId=%s sym=%s type=%s lots=%.2f parentTicket=%I64u",
-                     instructionId, symbol, orderType, lots, parentTicket);
-         SendAck(instructionId, "FAILED", 0, 0.0, 10006, "Malformed OPEN instruction payload (missing symbol/lots/parentTicket)", GetTickCount() - startTicks);
+         PrintFormat("[TradeSync Receiver] REJECTED MALFORMED OPEN: InstId=%s sym=%s type=%s lots=%.2f",
+                     instructionId, symbol, orderType, lots);
+         SendAck(instructionId, "FAILED", 0, 0.0, 10006, "Malformed OPEN instruction payload (missing required execution fields)", GetTickCount() - startTicks);
          return;
       }
 
@@ -1379,19 +1379,19 @@ void ExecuteSingleInstruction(string instJson)
             int liveCount = CountOpenPositionsByIdentifier(existingPosId, matchedLive);
             if(liveCount > 1)
             {
-               PrintFormat("[TradeSync Receiver] SAFETY ALERT: %d child positions already match parent ticket #%I64u. Aborting duplicate OPEN.",
-                           liveCount, parentTicket);
+               PrintFormat("[TradeSync Receiver] SAFETY ALERT: %d child positions already match instruction %s. Aborting duplicate OPEN.",
+                           liveCount, instructionId);
                SendAck(instructionId, "FAILED", matchedLive, 0.0, 10008,
-                       "Duplicate OPEN aborted: multiple child positions already exist for parent ticket",
+                       "Duplicate OPEN aborted: multiple child positions already exist for signal",
                        GetTickCount() - startTicks);
                return;
             }
             if(liveCount == 1 && matchedLive > 0)
             {
-               PrintFormat("[TradeSync Receiver] DUPLICATE OPEN GUARD: Child position #%I64u already exists for parent ticket #%I64u. Skipping duplicate order.",
-                           matchedLive, parentTicket);
+               PrintFormat("[TradeSync Receiver] DUPLICATE OPEN GUARD: Child position #%I64u already exists for instruction %s. Skipping duplicate order.",
+                           matchedLive, instructionId);
                SendAck(instructionId, "EXECUTED", matchedLive, 0.0, 10000,
-                       "Duplicate OPEN prevented: child position already open for parent ticket",
+                       "Duplicate OPEN prevented: child position already open for signal",
                        GetTickCount() - startTicks);
                return;
             }
@@ -1399,10 +1399,10 @@ void ExecuteSingleInstruction(string instJson)
          if(existingChildTicket > 0 && PositionSelectByTicket(existingChildTicket) &&
             PositionGetInteger(POSITION_MAGIC) == (long)InpMagicNumber)
          {
-            PrintFormat("[TradeSync Receiver] DUPLICATE OPEN GUARD: Child position #%I64u already exists for parent ticket #%I64u. Skipping duplicate order.",
-                        existingChildTicket, parentTicket);
+            PrintFormat("[TradeSync Receiver] DUPLICATE OPEN GUARD: Child position #%I64u already exists for instruction %s. Skipping duplicate order.",
+                        existingChildTicket, instructionId);
             SendAck(instructionId, "EXECUTED", existingChildTicket, 0.0, 10000,
-                    "Duplicate OPEN prevented: child position already open for parent ticket",
+                    "Duplicate OPEN prevented: child position already open for signal",
                     GetTickCount() - startTicks);
             return;
          }
@@ -1560,8 +1560,8 @@ void ExecuteSingleInstruction(string instJson)
       {
          if(resolveErrCode == 10005 || resolveErrCode == 10007)
          {
-            PrintFormat("[TradeSync Receiver] SAFETY REJECTION: %s (child #%I64u, parent #%I64u)",
-                        resolveErrMsg, childTicket, parentTicket);
+            PrintFormat("[TradeSync Receiver] SAFETY REJECTION: %s (child #%I64u, inst %s)",
+                        resolveErrMsg, childTicket, instructionId);
             SendAck(instructionId, "FAILED", childTicket, 0.0, resolveErrCode, resolveErrMsg, latency);
             return;
          }
@@ -1583,8 +1583,8 @@ void ExecuteSingleInstruction(string instJson)
             return;
          }
 
-         PrintFormat("[TradeSync Receiver] SAFETY REJECTION: Unable to verify open or closed child position (child #%I64u, parent #%I64u). Refusing blind EXECUTED ACK.",
-                     childTicket, parentTicket);
+         PrintFormat("[TradeSync Receiver] SAFETY REJECTION: Unable to verify open or closed child position (child #%I64u, inst %s). Refusing blind EXECUTED ACK.",
+                     childTicket, instructionId);
          SendAck(instructionId, "FAILED", childTicket, 0.0, 10004,
                  "Child position not found in open positions or verified broker deal history", latency);
          return;

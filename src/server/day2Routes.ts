@@ -10,6 +10,8 @@ import {
   verifyStripeWebhookSignature,
   writeAuditLog,
   type AuditLogInput,
+  type PayPalWebhookVerificationParams,
+  type PayPalWebhookVerificationResult,
 } from './billingService.ts';
 import { CLIENT_PLAN_LIMITS, LEGACY_PLAN_CODE_COMPAT } from '../config/policy.ts';
 
@@ -27,6 +29,11 @@ export interface Day2RouteContext {
   requireServiceRoleClient: (res: Response) => SupabaseClient | null;
   getServiceRoleClient: () => SupabaseClient | null;
   isValidUUID: (uuid: unknown) => boolean;
+  paypalFetchOverride?: typeof fetch;
+  paypalApiBaseUrlOverride?: string;
+  verifyPayPalWebhookOverride?: (
+    params: PayPalWebhookVerificationParams
+  ) => Promise<PayPalWebhookVerificationResult>;
 }
 
 export function registerDay2Routes(ctx: Day2RouteContext): void {
@@ -1800,20 +1807,40 @@ export function registerDay2Routes(ctx: Day2RouteContext): void {
     }
   });
 
-  // PayPal Webhook with HMAC-SHA256 verification + replay idempotency
+  // PayPal Webhook with official /v1/notifications/verify-webhook-signature + replay idempotency (fail-closed)
   registerRoute('post', '/api/v1/billing/webhooks/paypal', async (req: Request, res: Response) => {
     const dbClient = requireServiceRoleClient(res);
     if (!dbClient) return;
 
+    const getHeader = (name: string): string | undefined => {
+      const val = req.headers[name.toLowerCase()];
+      if (Array.isArray(val)) return typeof val[0] === 'string' ? val[0] : undefined;
+      return typeof val === 'string' ? val : undefined;
+    };
+
     const rawBody = typeof (req as any).rawBody === 'string' ? (req as any).rawBody : JSON.stringify(req.body || {});
-    const sigCheck = verifyPayPalWebhookSignature({
+    const verifier = ctx.verifyPayPalWebhookOverride || verifyPayPalWebhookSignature;
+    const sigCheck = await verifier({
       rawBody,
-      transmissionSigHeader: req.headers['paypal-transmission-sig'] as string | undefined,
-      transmissionId: req.headers['paypal-transmission-id'] as string | undefined,
-      transmissionTime: req.headers['paypal-transmission-time'] as string | undefined,
+      webhookEvent: req.body,
+      transmissionSigHeader: getHeader('paypal-transmission-sig'),
+      transmissionId: getHeader('paypal-transmission-id'),
+      transmissionTime: getHeader('paypal-transmission-time'),
+      certUrl: getHeader('paypal-cert-url'),
+      authAlgo: getHeader('paypal-auth-algo'),
+      apiBaseUrl: ctx.paypalApiBaseUrlOverride,
+      fetchImpl: ctx.paypalFetchOverride,
     });
 
     if (!sigCheck.valid) {
+      const status = sigCheck.statusCode || 401;
+      const errorCode =
+        status === 503
+          ? 'WEBHOOK_VERIFICATION_UNAVAILABLE'
+          : status === 400
+          ? 'INVALID_WEBHOOK_PAYLOAD'
+          : 'INVALID_WEBHOOK_SIGNATURE';
+
       await audit(dbClient, {
         actorId: null,
         actorRole: 'system',
@@ -1822,9 +1849,9 @@ export function registerDay2Routes(ctx: Day2RouteContext): void {
         result: 'denied',
         details: sigCheck.reason || 'Invalid PayPal webhook signature.',
       });
-      return res.status(401).json({
+      return res.status(status).json({
         success: false,
-        code: 'INVALID_WEBHOOK_SIGNATURE',
+        code: errorCode,
         error: sigCheck.reason || 'Invalid PayPal webhook signature.',
       });
     }

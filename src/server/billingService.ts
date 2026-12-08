@@ -198,43 +198,212 @@ export function verifyStripeWebhookSignature(params: {
   return { valid: true, timestamp };
 }
 
-export function verifyPayPalWebhookSignature(params: {
+export interface PayPalWebhookVerificationParams {
   rawBody: string;
+  webhookEvent?: unknown;
   transmissionSigHeader?: string;
   transmissionId?: string;
   transmissionTime?: string;
-  webhookSecret?: string;
-}): { valid: boolean; reason?: string } {
-  const secret = (params.webhookSecret || process.env.PAYPAL_WEBHOOK_ID || '').trim();
-  if (!secret) {
-    return { valid: false, reason: 'PAYPAL_WEBHOOK_ID is not configured on the server.' };
+  certUrl?: string;
+  authAlgo?: string;
+  webhookId?: string;
+  clientId?: string;
+  clientSecret?: string;
+  paypalEnv?: string;
+  apiBaseUrl?: string;
+  fetchImpl?: typeof fetch;
+}
+
+export interface PayPalWebhookVerificationResult {
+  valid: boolean;
+  reason?: string;
+  statusCode?: number;
+  verificationStatus?: string;
+}
+
+export function isAllowedPayPalCertUrl(certUrl: string): boolean {
+  try {
+    const parsed = new URL(certUrl);
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase();
+    return host === 'paypal.com' || host.endsWith('.paypal.com');
+  } catch {
+    return false;
+  }
+}
+
+export function resolvePayPalApiBaseUrl(paypalEnv?: string, overrideBaseUrl?: string): string {
+  const custom = (overrideBaseUrl || '').trim();
+  if (custom) {
+    return custom.replace(/\/+$/, '');
+  }
+  const envMode = (paypalEnv || process.env.PAYPAL_ENV || 'sandbox').trim().toLowerCase();
+  return envMode === 'live' || envMode === 'production'
+    ? 'https://api-m.paypal.com'
+    : 'https://api-m.sandbox.paypal.com';
+}
+
+export async function verifyPayPalWebhookSignature(
+  params: PayPalWebhookVerificationParams
+): Promise<PayPalWebhookVerificationResult> {
+  const clientId = (params.clientId ?? process.env.PAYPAL_CLIENT_ID ?? '').trim();
+  const clientSecret = (params.clientSecret ?? process.env.PAYPAL_CLIENT_SECRET ?? '').trim();
+  const webhookId = (params.webhookId ?? process.env.PAYPAL_WEBHOOK_ID ?? '').trim();
+
+  if (!clientId || !clientSecret || !webhookId) {
+    return {
+      valid: false,
+      statusCode: 503,
+      reason: 'PayPal webhook verification unavailable: PAYPAL_CLIENT_ID, PAYPAL_CLIENT_SECRET, and PAYPAL_WEBHOOK_ID must be configured.',
+    };
   }
 
-  const sig = (params.transmissionSigHeader || '').trim();
-  if (!sig) {
-    return { valid: false, reason: 'Missing PayPal-Transmission-Sig header.' };
+  const transmissionId = (params.transmissionId || '').trim();
+  const transmissionTime = (params.transmissionTime || '').trim();
+  const transmissionSig = (params.transmissionSigHeader || '').trim();
+  const certUrl = (params.certUrl || '').trim();
+  const authAlgo = (params.authAlgo || '').trim();
+
+  if (!transmissionId || !transmissionTime || !transmissionSig || !certUrl || !authAlgo) {
+    return {
+      valid: false,
+      statusCode: 401,
+      reason:
+        'Missing required PayPal signature headers (PayPal-Transmission-Id, PayPal-Transmission-Time, PayPal-Transmission-Sig, PayPal-Cert-Url, PayPal-Auth-Algo).',
+    };
   }
 
-  const bodyDigest = crypto.createHash('sha256').update(params.rawBody, 'utf8').digest('hex');
-  const envelope =
-    params.transmissionId && params.transmissionTime
-      ? `${params.transmissionId}|${params.transmissionTime}|${secret}|${bodyDigest}`
-      : params.rawBody;
-
-  const expectedHex = crypto.createHmac('sha256', secret).update(envelope, 'utf8').digest('hex');
-  const expectedBase64 = crypto.createHmac('sha256', secret).update(envelope, 'utf8').digest('base64');
-
-  if (constantTimeHexCompare(sig, expectedHex)) {
-    return { valid: true };
+  if (!Number.isFinite(Date.parse(transmissionTime))) {
+    return {
+      valid: false,
+      statusCode: 401,
+      reason: 'Invalid PayPal-Transmission-Time timestamp header.',
+    };
   }
 
-  const bufA = Buffer.from(sig, 'utf8');
-  const bufB = Buffer.from(expectedBase64, 'utf8');
-  if (bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB)) {
-    return { valid: true };
+  if (!isAllowedPayPalCertUrl(certUrl)) {
+    return {
+      valid: false,
+      statusCode: 401,
+      reason: 'Invalid PayPal-Cert-Url header: HTTPS *.paypal.com domain required.',
+    };
   }
 
-  return { valid: false, reason: 'Invalid PayPal webhook HMAC signature.' };
+  let parsedEvent: Record<string, unknown> | null = null;
+  if (params.rawBody && params.rawBody.trim().length > 0) {
+    try {
+      const candidate = JSON.parse(params.rawBody);
+      if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+        parsedEvent = candidate as Record<string, unknown>;
+      }
+    } catch {
+      parsedEvent = null;
+    }
+  } else if (
+    params.webhookEvent &&
+    typeof params.webhookEvent === 'object' &&
+    !Array.isArray(params.webhookEvent)
+  ) {
+    parsedEvent = params.webhookEvent as Record<string, unknown>;
+  }
+
+  if (!parsedEvent) {
+    return {
+      valid: false,
+      statusCode: 400,
+      reason: 'Invalid JSON webhook event payload.',
+    };
+  }
+
+  const fetchFn = params.fetchImpl || globalThis.fetch;
+  if (typeof fetchFn !== 'function') {
+    return {
+      valid: false,
+      statusCode: 503,
+      reason: 'HTTP transport unavailable for PayPal webhook verification.',
+    };
+  }
+
+  const apiBase = resolvePayPalApiBaseUrl(params.paypalEnv, params.apiBaseUrl);
+
+  try {
+    const basicCreds = Buffer.from(`${clientId}:${clientSecret}`, 'utf8').toString('base64');
+    const tokenRes = await fetchFn(`${apiBase}/v1/oauth2/token`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${basicCreds}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+      },
+      body: 'grant_type=client_credentials',
+      signal: AbortSignal.timeout(10_000),
+    });
+
+    if (!tokenRes.ok) {
+      return {
+        valid: false,
+        statusCode: 503,
+        reason: `PayPal OAuth token request failed with HTTP ${tokenRes.status}.`,
+      };
+    }
+
+    const tokenJson: any = await tokenRes.json().catch(() => null);
+    const accessToken = typeof tokenJson?.access_token === 'string' ? tokenJson.access_token.trim() : '';
+    if (!accessToken) {
+      return {
+        valid: false,
+        statusCode: 503,
+        reason: 'PayPal OAuth token response did not include an access_token.',
+      };
+    }
+
+    const verifyRes = await fetchFn(`${apiBase}/v1/notifications/verify-webhook-signature`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        auth_algo: authAlgo,
+        cert_url: certUrl,
+        transmission_id: transmissionId,
+        transmission_sig: transmissionSig,
+        transmission_time: transmissionTime,
+        webhook_id: webhookId,
+        webhook_event: parsedEvent,
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+
+    if (!verifyRes.ok) {
+      return {
+        valid: false,
+        statusCode: verifyRes.status >= 500 ? 503 : 401,
+        reason: `PayPal verify-webhook-signature rejected request with HTTP ${verifyRes.status}.`,
+      };
+    }
+
+    const verifyJson: any = await verifyRes.json().catch(() => null);
+    const verificationStatus = String(verifyJson?.verification_status || '').trim().toUpperCase();
+    if (verificationStatus !== 'SUCCESS') {
+      return {
+        valid: false,
+        statusCode: 401,
+        verificationStatus: verificationStatus || 'UNKNOWN',
+        reason: `PayPal webhook verification returned status '${verificationStatus || 'UNKNOWN'}'.`,
+      };
+    }
+
+    return { valid: true, verificationStatus: 'SUCCESS' };
+  } catch {
+    return {
+      valid: false,
+      statusCode: 503,
+      reason: 'PayPal webhook verification request failed or timed out (fail-closed).',
+    };
+  }
 }
 
 import { CLIENT_PLAN_LIMITS, LEGACY_PLAN_CODE_COMPAT } from '../config/policy.ts';
